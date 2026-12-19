@@ -1,0 +1,54 @@
+package app.homing.security
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class PinTest {
+    // Small Argon2 parameters keep the tests fast; the app uses stronger defaults.
+    private val hasher = PinHasher(memoryKiB = 1024, iterations = 1)
+    private val verifier = PinVerifier(hasher)
+
+    private fun record(main: String, duress: String): PinRecord {
+        val s1 = hasher.newSalt()
+        val s2 = hasher.newSalt()
+        return PinRecord(s1, hasher.hash(main, s1), s2, hasher.hash(duress, s2))
+    }
+
+    @Test
+    fun distinguishesMainDuressAndWrong() {
+        val r = record("482915", "730164")
+        assertEquals(PinResult.NORMAL, verifier.check("482915", r))
+        assertEquals(PinResult.DURESS, verifier.check("730164", r))
+        assertEquals(PinResult.WRONG, verifier.check("000001", r))
+    }
+
+    @Test
+    fun saltsMakeHashesDiffer() {
+        val a = hasher.hash("482915", hasher.newSalt())
+        val b = hasher.hash("482915", hasher.newSalt())
+        assert(!a.contentEquals(b))
+    }
+
+    @Test
+    fun newPinRules() {
+        assertNotNull(PinRules.validateNew("12345"))
+        assertNotNull(PinRules.validateNew("123456"))
+        assertNotNull(PinRules.validateNew("987654"))
+        assertNotNull(PinRules.validateNew("111111"))
+        assertNotNull(PinRules.validateNew("12a456"))
+        assertNull(PinRules.validateNew("482915"))
+        assertNotNull(PinRules.validateDuress("482915", "482915"))
+        assertNull(PinRules.validateDuress("730164", "482915"))
+    }
+
+    @Test
+    fun lockoutGrowsAndCaps() {
+        assertEquals(0, LockoutPolicy.lockoutAfter(4))
+        assertEquals(30_000, LockoutPolicy.lockoutAfter(5))
+        assertEquals(60_000, LockoutPolicy.lockoutAfter(6))
+        assertEquals(60 * 60_000L, LockoutPolicy.lockoutAfter(50))
+        assertEquals(0, LockoutPolicy.remainingMs(1_000, 5_000))
+    }
+}
