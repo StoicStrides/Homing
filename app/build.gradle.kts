@@ -17,8 +17,25 @@ android {
         versionName = "0.1.0"
     }
 
+    // The permanent signing key, supplied by GitHub Actions from encrypted secrets. Every build must be
+    // signed with the same key, or Android refuses to install it over the previous version.
+    val keystorePath = System.getenv("HOMING_KEYSTORE_FILE")
+    if (keystorePath != null) {
+        signingConfigs.create("homing") {
+            storeFile = file(keystorePath)
+            storeType = "pkcs12"
+            storePassword = System.getenv("HOMING_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("HOMING_KEY_ALIAS")
+            keyPassword = System.getenv("HOMING_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
+        debug {
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("homing")
+        }
         release {
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("homing")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
