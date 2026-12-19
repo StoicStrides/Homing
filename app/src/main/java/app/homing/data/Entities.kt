@@ -1,5 +1,6 @@
 package app.homing.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -44,6 +45,8 @@ class LockConfigEntity(
     val failedAttempts: Int = 0,
     val lockedUntil: Long = 0,
     val biometricEnabled: Boolean = false,
+    /** False when no duress PIN is set; the stored duress hash is then random and can't match. */
+    @ColumnInfo(defaultValue = "1") val duressEnabled: Boolean = true,
 )
 
 /** Safety events. Unsent events are delivered once transports exist (milestone 3). */

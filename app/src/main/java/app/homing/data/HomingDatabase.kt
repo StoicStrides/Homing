@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.homing.security.DatabaseKeyStore
 import kotlinx.coroutines.flow.Flow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
@@ -41,6 +43,9 @@ interface HomingDao {
     @Query("UPDATE lock_config SET failedAttempts = :failed, lockedUntil = :lockedUntil WHERE id = 0")
     suspend fun updateAttempts(failed: Int, lockedUntil: Long)
 
+    @Query("UPDATE lock_config SET duressSalt = :salt, duressHash = :hash, duressEnabled = :enabled WHERE id = 0")
+    suspend fun setDuress(salt: ByteArray, hash: ByteArray, enabled: Boolean)
+
     @Query("UPDATE lock_config SET biometricEnabled = :enabled WHERE id = 0")
     suspend fun setBiometric(enabled: Boolean)
 
@@ -50,13 +55,20 @@ interface HomingDao {
 
 @Database(
     entities = [IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
     abstract fun dao(): HomingDao
 
     companion object {
+        /** Version 2 makes the duress PIN optional. Existing installs keep theirs switched on. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lock_config ADD COLUMN duressEnabled INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -68,6 +80,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
     }

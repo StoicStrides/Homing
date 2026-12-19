@@ -43,10 +43,14 @@ import app.homing.ui.QuietButton
 import app.homing.ui.ScreenTitle
 import app.homing.ui.theme.HomingColors
 
-private enum class Step { WELCOME, PROFILE, PIN, PIN_CONFIRM, DURESS_INTRO, DURESS, DURESS_CONFIRM, SAVING }
+private enum class Step { WELCOME, PROFILE, PIN, PIN_CONFIRM, DURESS_INTRO, DURESS, DURESS_CONFIRM, BIOMETRIC, SAVING }
 
 @Composable
-fun SetupScreen(onComplete: (name: String, phone: String, pin: String, duress: String, onDone: () -> Unit) -> Unit) {
+fun SetupScreen(
+    biometricAvailable: Boolean,
+    confirmBiometric: (onResult: (Boolean) -> Unit) -> Unit,
+    onComplete: (name: String, phone: String, pin: String, duress: String?, biometric: Boolean, onDone: () -> Unit) -> Unit,
+) {
     var step by remember { mutableStateOf(Step.WELCOME) }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -55,6 +59,17 @@ fun SetupScreen(onComplete: (name: String, phone: String, pin: String, duress: S
     var entry by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var shake by remember { mutableIntStateOf(0) }
+
+    var duressChosen by remember { mutableStateOf(false) }
+
+    fun finish(biometric: Boolean) {
+        step = Step.SAVING
+        onComplete(name, phone, pin, if (duressChosen) duress else null, biometric) { pin = ""; duress = ""; entry = "" }
+    }
+
+    fun afterDuress() {
+        if (biometricAvailable) step = Step.BIOMETRIC else finish(false)
+    }
 
     fun fail(message: String) {
         error = message
@@ -130,8 +145,10 @@ fun SetupScreen(onComplete: (name: String, phone: String, pin: String, duress: S
                                     Step.PIN_CONFIRM -> if (entry == pin) { entry = ""; error = null; step = Step.DURESS_INTRO } else { fail("PINs didn't match. Try again."); pin = ""; step = Step.PIN }
                                     Step.DURESS -> PinRules.validateDuress(entry, pin)?.let(::fail) ?: run { duress = entry; entry = ""; error = null; step = Step.DURESS_CONFIRM }
                                     else -> if (entry == duress) {
-                                        step = Step.SAVING
-                                        onComplete(name, phone, pin, duress) { pin = ""; duress = ""; entry = "" }
+                                        duressChosen = true
+                                        entry = ""
+                                        error = null
+                                        afterDuress()
                                     } else { fail("PINs didn't match. Try again."); duress = ""; step = Step.DURESS }
                                 }
                             }, color = HomingColors.Blush)
@@ -140,7 +157,7 @@ fun SetupScreen(onComplete: (name: String, phone: String, pin: String, duress: S
                 }
 
                 Step.DURESS_INTRO -> {
-                    ScreenTitle("Duress PIN", null)
+                    ScreenTitle("Duress PIN (optional)", null)
                     Spacer(Modifier.height(16.dp))
                     Text(
                         "If anyone ever forces you to unlock Homing, enter your duress PIN instead. The app opens normally, and your partner gets a silent SOS with your location.\n\nNothing on screen shows it was used.",
@@ -148,6 +165,26 @@ fun SetupScreen(onComplete: (name: String, phone: String, pin: String, duress: S
                     )
                     Spacer(Modifier.height(40.dp))
                     GradientButton("Set duress PIN", { step = Step.DURESS }, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    QuietButton("Skip for now", { duressChosen = false; afterDuress() })
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "You can set one up later in Settings.",
+                        style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted, textAlign = TextAlign.Center,
+                    )
+                }
+
+                Step.BIOMETRIC -> {
+                    ScreenTitle("Unlock with fingerprint or face?", null)
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Quicker than typing your PIN. Your PIN still works, and only a typed PIN can trigger duress.",
+                        style = MaterialTheme.typography.bodyLarge, color = HomingColors.TextMuted, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(40.dp))
+                    GradientButton("Turn on", { confirmBiometric { ok -> if (ok) finish(true) } }, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    QuietButton("Not now", { finish(false) })
                 }
 
                 Step.SAVING -> {

@@ -33,11 +33,12 @@ class PinTest {
 
     @Test
     fun newPinRules() {
-        assertNotNull(PinRules.validateNew("12345"))
-        assertNotNull(PinRules.validateNew("123456"))
+        assertNotNull(PinRules.validateNew("482"))
+        assertNotNull(PinRules.validateNew("1234"))
         assertNotNull(PinRules.validateNew("987654"))
-        assertNotNull(PinRules.validateNew("111111"))
-        assertNotNull(PinRules.validateNew("12a456"))
+        assertNotNull(PinRules.validateNew("1111"))
+        assertNotNull(PinRules.validateNew("12a4"))
+        assertNull(PinRules.validateNew("4829"))
         assertNull(PinRules.validateNew("482915"))
         assertNotNull(PinRules.validateDuress("482915", "482915"))
         assertNull(PinRules.validateDuress("730164", "482915"))

@@ -135,7 +135,7 @@ fun PinPad(
                 .semantics { contentDescription = "$length digits entered" },
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            repeat(maxOf(length, 6).coerceAtMost(maxLength)) { i -> PinDot(filled = i < length) }
+            repeat(maxOf(length, 4).coerceAtMost(maxLength)) { i -> PinDot(filled = i < length) }
         }
         Spacer(Modifier.height(40.dp))
         val rows = listOf("123", "456", "789")

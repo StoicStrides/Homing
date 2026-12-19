@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -21,20 +22,15 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.homing.ui.screens.HomeScreen
 import app.homing.ui.screens.LockScreen
+import app.homing.ui.screens.QrScanner
 import app.homing.ui.screens.SetupScreen
 import app.homing.ui.theme.HomingBackground
 import app.homing.ui.theme.HomingTheme
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : FragmentActivity() {
     private val vm: MainViewModel by viewModels()
 
-    private val scanner = registerForActivityResult(ScanContract()) { result ->
-        result.contents?.let(vm::onCodeScanned)
-    }
-
-    /** Locks the app whenever it leaves the screen. The QR scanner runs in-process, so it doesn't trigger this. */
+    /** Locks the app whenever it leaves the screen. */
     private val lockOnBackground = object : DefaultLifecycleObserver {
         override fun onStop(owner: LifecycleOwner) = vm.lock()
     }
@@ -46,41 +42,61 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         ProcessLifecycleOwner.get().lifecycle.addObserver(lockOnBackground)
 
-        val biometricAvailable = BiometricManager.from(this).canAuthenticate(BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+        val biometricAvailable = BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
 
         setContent {
             HomingTheme {
                 HomingBackground {
                     val screen by vm.screen.collectAsStateWithLifecycle()
                     val lock by vm.lock.collectAsStateWithLifecycle()
-                    val biometric by vm.biometricEnabled.collectAsStateWithLifecycle()
+                    val security by vm.security.collectAsStateWithLifecycle()
                     val partner by vm.partner.collectAsStateWithLifecycle()
                     val myCode by vm.myCode.collectAsStateWithLifecycle()
+                    val scanning by vm.scanning.collectAsStateWithLifecycle()
                     val scan by vm.scan.collectAsStateWithLifecycle()
+                    val crashReport by vm.crashReport.collectAsStateWithLifecycle()
 
                     AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { current ->
                         when (current) {
                             Screen.LOADING -> Unit
-                            Screen.SETUP -> SetupScreen(vm::completeSetup)
+                            Screen.SETUP -> SetupScreen(
+                                biometricAvailable = biometricAvailable,
+                                confirmBiometric = { onResult -> promptBiometric("Turn on biometric unlock", onResult) },
+                                onComplete = vm::completeSetup,
+                            )
                             Screen.LOCKED -> LockScreen(
                                 state = lock,
-                                biometricEnabled = biometric && biometricAvailable,
+                                biometricEnabled = security.biometricEnabled && biometricAvailable,
                                 onSubmit = vm::unlock,
-                                onBiometric = ::promptBiometric,
+                                onBiometric = { promptBiometric("Unlock Homing") { ok -> if (ok) vm.unlockWithBiometric() } },
                                 onLockoutEnded = vm::refreshLockState,
                             )
-                            Screen.HOME -> HomeScreen(
-                                partner = partner,
-                                myCode = myCode,
-                                scan = scan,
-                                biometricEnabled = biometric,
-                                biometricAvailable = biometricAvailable,
-                                onScan = ::launchScanner,
-                                onConfirmPairing = vm::confirmPairing,
-                                onDismissScan = vm::dismissScan,
-                                onUnpair = vm::unpair,
-                                onBiometricChange = vm::setBiometricEnabled,
-                            )
+                            Screen.HOME -> if (scanning) {
+                                QrScanner(onCode = vm::onCodeScanned, onCancel = vm::stopScanning)
+                            } else {
+                                HomeScreen(
+                                    partner = partner,
+                                    myCode = myCode,
+                                    scan = scan,
+                                    security = security,
+                                    biometricAvailable = biometricAvailable,
+                                    crashReport = crashReport,
+                                    onScan = vm::startScanning,
+                                    onConfirmPairing = vm::confirmPairing,
+                                    onDismissScan = vm::dismissScan,
+                                    onUnpair = vm::unpair,
+                                    onBiometricChange = { enable ->
+                                        if (enable) {
+                                            promptBiometric("Turn on biometric unlock") { ok -> if (ok) vm.setBiometricEnabled(true) }
+                                        } else {
+                                            vm.setBiometricEnabled(false)
+                                        }
+                                    },
+                                    onSetDuress = vm::setDuressPin,
+                                    onTurnOffDuress = vm::turnOffDuress,
+                                    onDismissCrashReport = vm::dismissCrashReport,
+                                )
+                            }
                         }
                     }
                 }
@@ -93,30 +109,27 @@ class MainActivity : FragmentActivity() {
         super.onDestroy()
     }
 
-    private fun launchScanner() {
-        scanner.launch(
-            ScanOptions()
-                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt("Scan your partner's Homing code")
-                .setBeepEnabled(false)
-                .setOrientationLocked(true),
-        )
-    }
-
-    private fun promptBiometric() {
+    private fun promptBiometric(title: String, onResult: (Boolean) -> Unit) {
         val prompt = BiometricPrompt(
             this,
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = vm.unlockWithBiometric()
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(true)
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onResult(false)
             },
         )
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Homing")
-                .setAllowedAuthenticators(BIOMETRIC_STRONG)
+                .setTitle(title)
+                .setSubtitle("Fingerprint or face")
+                .setAllowedAuthenticators(AUTHENTICATORS)
                 .setNegativeButtonText("Use PIN")
                 .build(),
         )
+    }
+
+    private companion object {
+        /** Fingerprint, plus face unlock on phones where it's classed as weaker (as on many Samsungs). */
+        const val AUTHENTICATORS = BIOMETRIC_STRONG or BIOMETRIC_WEAK
     }
 }

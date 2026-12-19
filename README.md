@@ -10,7 +10,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Identity keys (X25519 for encryption, Ed25519 for signing), generated on the phone
 - Encrypted database (SQLCipher), with its key protected by Android Keystore
 - In-person pairing by QR code, with a 30-digit safety number to compare
-- App lock with PIN, optional fingerprint, and a duress PIN
+- App lock with a 4–10 digit PIN, optional fingerprint or face unlock, and an optional duress PIN
 - Screenshots and screen recording blocked; nothing included in backups
 
 Coming next: location and offline map (2), transports over Bluetooth, direct, Tor and SMS (3),
@@ -37,9 +37,25 @@ the debug APK as a downloadable artifact for 14 days.
 
 Release builds will be signed with a key kept offline, so updates can only come from you.
 
+## Privacy
+
+Homing never sends your data to any third party: no company, no server, no analytics, no ads,
+no crash reporting service, and not the AI tools used to help write the code (including Claude).
+The app has no connection to Anthropic or anyone else.
+
+- **No internet access in this version.** The app doesn't request Android's internet permission, so it
+  cannot use the network at all. Every build checks this (`./gradlew verifyNoNetworkAccess`) and fails if
+  any code or library adds it.
+- **From milestone 3**, network use will be limited to end-to-end encrypted messages to your partner's
+  phone (Bluetooth, direct connection, Tor) and encrypted SMS. The build check will be tightened to match.
+- **Crash details** are kept only on the phone. If the app closes unexpectedly, it offers to let you copy
+  the error next time it opens. They contain no locations, names, keys or PINs.
+- **No Google Play Services**, Firebase or similar SDKs are used.
+
 ## Security notes
 
 - The duress PIN unlocks the app normally and records a silent SOS for your partner
   (delivered once transports are in place, milestone 3).
-- Fingerprint unlock is optional and cannot trigger the duress PIN.
+- The duress PIN is optional, and can be set up, changed or turned off in Settings (your main PIN is required).
+- Fingerprint or face unlock is optional and cannot trigger the duress PIN.
 - PINs are hashed with Argon2id. After 5 wrong attempts, waits start at 30 seconds and double each time, up to an hour.

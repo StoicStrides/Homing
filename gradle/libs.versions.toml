@@ -10,7 +10,7 @@ sqlcipher = "4.6.1"
 sqlite = "2.4.0"
 bouncycastle = "1.79"
 zxingCore = "3.5.3"
-zxingEmbedded = "4.3.0"
+camerax = "1.4.1"
 biometric = "1.1.0"
 coreKtx = "1.15.0"
 junit = "4.13.2"
@@ -34,7 +34,9 @@ sqlcipher-android = { module = "net.zetetic:sqlcipher-android", version.ref = "s
 androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "sqlite" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
-zxing-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingEmbedded" }
+camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
 junit = { module = "junit:junit", version.ref = "junit" }
 

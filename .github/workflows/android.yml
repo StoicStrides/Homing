@@ -18,6 +18,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Check the app has no internet access
+        run: ./gradlew verifyNoNetworkAccess
       - name: Unit tests
         run: ./gradlew testDebugUnitTest
       - name: Build debug APK

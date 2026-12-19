@@ -2,7 +2,7 @@ package app.homing.security
 
 /** Rules for choosing a PIN and for checking one at the lock screen. */
 object PinRules {
-    const val MIN_LENGTH = 6
+    const val MIN_LENGTH = 4
     const val MAX_LENGTH = 10
 
     fun validateNew(pin: String): String? = when {

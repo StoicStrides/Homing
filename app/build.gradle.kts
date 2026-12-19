@@ -33,6 +33,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF")
@@ -64,8 +65,27 @@ dependencies {
 
     implementation(libs.bouncycastle)
     implementation(libs.zxing.core)
-    implementation(libs.zxing.embedded)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
     implementation(libs.androidx.biometric)
 
     testImplementation(libs.junit)
+}
+
+// Privacy guard: until the encrypted transports arrive (milestone 3), Homing must not be able
+// to use the network at all. This fails the build if any code or library adds internet access.
+val verifyNoNetworkAccess by tasks.registering {
+    dependsOn("processDebugMainManifest")
+    val manifest = layout.buildDirectory.file("intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
+    inputs.file(manifest)
+    doLast {
+        val text = manifest.get().asFile.readText()
+        check("android.permission.INTERNET" !in text) {
+            "The app manifest requests internet access. Homing must not use the network before milestone 3."
+        }
+    }
+}
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "assembleDebug" }.configureEach {
+    dependsOn(verifyNoNetworkAccess)
 }

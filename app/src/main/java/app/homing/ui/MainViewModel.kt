@@ -3,8 +3,10 @@ package app.homing.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.homing.CrashLog
 import app.homing.data.HomingDatabase
 import app.homing.data.HomingRepository
+import app.homing.data.HomingRepository.VerifyOutcome
 import app.homing.data.PartnerEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,6 +29,11 @@ data class LockUi(
     val checking: Boolean = false,
 )
 
+data class SecurityUi(
+    val biometricEnabled: Boolean = false,
+    val duressEnabled: Boolean = false,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repoState = MutableStateFlow<HomingRepository?>(null)
     private val repo: HomingRepository get() = checkNotNull(repoState.value) { "Database not open yet" }
@@ -37,14 +44,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _lock = MutableStateFlow(LockUi())
     val lock: StateFlow<LockUi> = _lock.asStateFlow()
 
-    private val _biometricEnabled = MutableStateFlow(false)
-    val biometricEnabled: StateFlow<Boolean> = _biometricEnabled.asStateFlow()
+    private val _security = MutableStateFlow(SecurityUi())
+    val security: StateFlow<SecurityUi> = _security.asStateFlow()
 
     private val _myCode = MutableStateFlow<String?>(null)
     val myCode: StateFlow<String?> = _myCode.asStateFlow()
 
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
     private val _scan = MutableStateFlow<HomingRepository.ScanResult?>(null)
     val scan: StateFlow<HomingRepository.ScanResult?> = _scan.asStateFlow()
+
+    private val _crashReport = MutableStateFlow<String?>(null)
+    val crashReport: StateFlow<String?> = _crashReport.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val partner: StateFlow<PartnerEntity?> = repoState.filterNotNull()
@@ -55,14 +68,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val repository = withContext(Dispatchers.IO) { HomingRepository(HomingDatabase.get(getApplication()).dao()) }
             repoState.value = repository
+            _crashReport.value = withContext(Dispatchers.IO) { CrashLog.read(getApplication()) }
             _screen.value = if (repository.isSetUp()) Screen.LOCKED else Screen.SETUP
             if (_screen.value == Screen.LOCKED) refreshLockState()
         }
     }
 
-    fun completeSetup(name: String, phone: String, pin: String, duressPin: String, onDone: () -> Unit) {
+    fun completeSetup(name: String, phone: String, pin: String, duressPin: String?, biometric: Boolean, onDone: () -> Unit) {
         viewModelScope.launch {
-            repo.completeSetup(name, phone, pin, duressPin)
+            repo.completeSetup(name, phone, pin, duressPin, biometric)
             onDone()
             enterHome()
         }
@@ -91,8 +105,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Fingerprint unlock. It can never trigger duress; the duress PIN must be typed. */
+    /** Fingerprint or face unlock. It can never trigger duress; the duress PIN must be typed. */
     fun unlockWithBiometric() {
+        if (_screen.value != Screen.LOCKED) return
         _lock.value = LockUi()
         viewModelScope.launch { enterHome() }
     }
@@ -101,20 +116,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val remaining = repo.lockoutRemainingMs()
             _lock.value = _lock.value.copy(lockoutMs = remaining, message = if (remaining > 0) _lock.value.message else null)
-            _biometricEnabled.value = repo.biometricEnabled()
+            refreshSecurity()
         }
     }
 
     fun lock() {
         if (_screen.value == Screen.HOME) {
             _screen.value = Screen.LOCKED
+            _scanning.value = false
             _scan.value = null
             refreshLockState()
         }
     }
 
+    fun startScanning() {
+        _scan.value = null
+        _scanning.value = true
+    }
+
+    fun stopScanning() {
+        _scanning.value = false
+    }
+
     fun onCodeScanned(text: String) {
-        viewModelScope.launch { _scan.value = repo.inspectScannedCode(text) }
+        _scanning.value = false
+        viewModelScope.launch {
+            _scan.value = try {
+                repo.inspectScannedCode(text)
+            } catch (e: Exception) {
+                HomingRepository.ScanResult.Rejected("That code couldn't be read. Try scanning again.")
+            }
+        }
     }
 
     fun dismissScan() {
@@ -136,13 +168,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setBiometricEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repo.setBiometricEnabled(enabled)
-            _biometricEnabled.value = enabled
+            refreshSecurity()
         }
+    }
+
+    /** Sets or changes the duress PIN. [onResult] receives null on success, or a message to show. */
+    fun setDuressPin(mainPin: String, duressPin: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            val outcome = repo.setDuressPin(mainPin, duressPin)
+            refreshSecurity()
+            onResult((outcome as? VerifyOutcome.Rejected)?.message)
+        }
+    }
+
+    fun turnOffDuress(mainPin: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            val outcome = repo.turnOffDuress(mainPin)
+            refreshSecurity()
+            onResult((outcome as? VerifyOutcome.Rejected)?.message)
+        }
+    }
+
+    fun dismissCrashReport() {
+        _crashReport.value = null
+        viewModelScope.launch(Dispatchers.IO) { CrashLog.clear(getApplication()) }
+    }
+
+    private suspend fun refreshSecurity() {
+        _security.value = SecurityUi(biometricEnabled = repo.biometricEnabled(), duressEnabled = repo.duressEnabled())
     }
 
     private suspend fun enterHome() {
         _myCode.value = repo.myPairingCode()
-        _biometricEnabled.value = repo.biometricEnabled()
+        refreshSecurity()
         _screen.value = Screen.HOME
     }
 }
