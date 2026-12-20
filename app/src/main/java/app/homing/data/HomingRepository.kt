@@ -22,6 +22,15 @@ class HomingRepository(
     private val verifier = PinVerifier(hasher)
 
     val partner: Flow<PartnerEntity?> = dao.partnerFlow()
+    val sharing: Flow<SharingStateEntity?> = dao.sharingStateFlow()
+    val myLatestPoint: Flow<LocationPointEntity?> = dao.latestPointFlow(LocationPointEntity.OWNER_ME)
+
+    suspend fun sharingEnabled(): Boolean = dao.sharingState()?.enabled == true
+
+    suspend fun enableSharing() {
+        val current = dao.sharingState()
+        dao.saveSharingState(SharingStateEntity(enabled = true, paused = false, historyDays = current?.historyDays ?: 30))
+    }
 
     suspend fun isSetUp(): Boolean = dao.identity() != null && dao.lockConfig() != null
 

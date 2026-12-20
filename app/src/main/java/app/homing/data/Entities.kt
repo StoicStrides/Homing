@@ -2,6 +2,7 @@ package app.homing.data
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** This phone's own identity. Exactly one row (id = 0). */
@@ -63,3 +64,30 @@ class EventEntity(
         const val TYPE_DURESS = "duress"
     }
 }
+
+/** One GPS fix. [owner] is "me" for this phone, "partner" for fixes received from the partner (milestone 3). */
+@Entity(tableName = "location_points", indices = [Index(value = ["owner", "time"])])
+class LocationPointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val owner: String,
+    val time: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyM: Float,
+    val speedMps: Float?,
+    val batteryPercent: Int,
+) {
+    companion object {
+        const val OWNER_ME = "me"
+        const val OWNER_PARTNER = "partner"
+    }
+}
+
+/** Whether location sharing has been switched on, and whether it's paused. Exactly one row (id = 0). */
+@Entity(tableName = "sharing_state")
+class SharingStateEntity(
+    @PrimaryKey val id: Int = 0,
+    val enabled: Boolean = false,
+    val paused: Boolean = false,
+    val historyDays: Int = 30,
+)

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,7 @@ private enum class DuressMode { SET, OFF }
 @Composable
 fun SettingsScreen(
     partner: PartnerEntity?,
+    myCode: String?,
     security: SecurityUi,
     biometricAvailable: Boolean,
     onBiometricChange: (Boolean) -> Unit,
@@ -67,7 +69,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(8.dp))
@@ -142,10 +144,26 @@ fun SettingsScreen(
         }
 
         if (partner != null) {
+            var showCode by remember { mutableStateOf(false) }
             HomingCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Paired with ${partner.displayName}", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Safety number. ${partner.displayName}'s phone should show exactly the same.",
+                    style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                )
+                Spacer(Modifier.height(12.dp))
+                SafetyNumberGrid(partner.safetyNumber)
                 Spacer(Modifier.height(8.dp))
-                QuietButton("Unpair", { confirmUnpair = true }, color = HomingColors.Alert)
+                Row {
+                    QuietButton(if (showCode) "Hide my code" else "Show my code", { showCode = !showCode }, color = HomingColors.Blush)
+                    QuietButton("Unpair", { confirmUnpair = true }, color = HomingColors.Alert)
+                }
+            }
+            if (showCode) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    MyQrCode(myCode, 240)
+                }
             }
         }
 
@@ -224,7 +242,7 @@ private fun DuressPinFlow(
     }
 
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

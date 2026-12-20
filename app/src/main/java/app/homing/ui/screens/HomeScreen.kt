@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +77,7 @@ fun HomeScreen(
     onSetDuress: (mainPin: String, duressPin: String, onResult: (String?) -> Unit) -> Unit,
     onTurnOffDuress: (mainPin: String, onResult: (String?) -> Unit) -> Unit,
     onDismissCrashReport: () -> Unit,
+    mapContent: @Composable (openSettings: () -> Unit) -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
     val state = when {
@@ -88,11 +90,23 @@ fun HomeScreen(
         targetState = state,
         transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.96f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))) togetherWith fadeOut() },
         label = "home",
-        modifier = Modifier.fillMaxSize().systemBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
     ) { current ->
+        if (current == "paired") {
+            Box(Modifier.fillMaxSize()) {
+                mapContent { showSettings = true }
+                if (crashReport != null) {
+                    Box(Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 72.dp)) {
+                        CrashReportCard(crashReport, onDismissCrashReport)
+                    }
+                }
+            }
+            return@AnimatedContent
+        }
         if (current == "settings") {
             SettingsScreen(
                 partner = partner,
+                myCode = myCode,
                 security = security,
                 biometricAvailable = biometricAvailable,
                 onBiometricChange = onBiometricChange,
@@ -105,7 +119,7 @@ fun HomeScreen(
             return@AnimatedContent
         }
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -116,7 +130,6 @@ fun HomeScreen(
             when (current) {
                 "pair" -> PairingContent(myCode, onScan)
                 "scan" -> scan?.let { ScanContent(it, myCode, onConfirmPairing, onDismissScan) }
-                else -> partner?.let { PairedContent(it, myCode) }
             }
             if (current != "scan") {
                 Spacer(Modifier.height(8.dp))
@@ -161,7 +174,7 @@ private fun PairingContent(myCode: String?, onScan: () -> Unit) {
 
 /** This phone's pairing QR code on a white card, so the partner can scan it. */
 @Composable
-private fun MyQrCode(myCode: String?, sizeDp: Int) {
+internal fun MyQrCode(myCode: String?, sizeDp: Int) {
     HomingCard(glow = true) {
         val bitmap by produceState<Bitmap?>(null, myCode) {
             value = myCode?.let { withContext(Dispatchers.Default) { qrBitmap(it, 720) } }
@@ -219,38 +232,6 @@ internal fun SafetyNumberGrid(number: String) {
             }
         }
     }
-}
-
-@Composable
-private fun PairedContent(partner: PartnerEntity, myCode: String?) {
-    var showCode by remember { mutableStateOf(false) }
-    Image(painterResource(R.drawable.homing_mark), contentDescription = null, modifier = Modifier.size(96.dp))
-    Spacer(Modifier.height(24.dp))
-    ScreenTitle("Paired with ${partner.displayName}", "Location sharing arrives in the next update.")
-    Spacer(Modifier.height(32.dp))
-    HomingCard(modifier = Modifier.fillMaxWidth()) {
-        Text("Safety number", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "${partner.displayName}'s phone should show exactly the same number.",
-            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-        )
-        Spacer(Modifier.height(16.dp))
-        SafetyNumberGrid(partner.safetyNumber)
-    }
-    Spacer(Modifier.height(16.dp))
-    AnimatedVisibility(showCode) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                "Let ${partner.displayName} scan this to finish pairing on their phone.",
-                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted, textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(16.dp))
-            MyQrCode(myCode, 240)
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-    QuietButton(if (showCode) "Hide my code" else "Show my code", { showCode = !showCode }, color = HomingColors.Blush)
 }
 
 private fun qrBitmap(text: String, size: Int): Bitmap {
