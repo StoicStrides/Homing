@@ -56,7 +56,7 @@ class PeerLinkTest {
         var reachable = true
         val link = PeerLink(
             scope, me.x25519Private, me.x25519Public, partner.x25519Public,
-            connector = { partnerPort?.takeIf { reachable }?.let { runCatching { Socket(InetAddress.getLoopbackAddress(), it) }.getOrNull() } },
+            connector = { partnerPort?.takeIf { reachable }?.let { runCatching { SocketConn(Socket(InetAddress.getLoopbackAddress(), it)) }.getOrNull() } },
             store = store, via = "test",
         )
 
@@ -64,7 +64,7 @@ class PeerLinkTest {
             thread(isDaemon = true) {
                 while (!server.isClosed) {
                     val s = runCatching { server.accept() }.getOrNull() ?: break
-                    if (reachable) link.onIncoming(s) else s.close()
+                    if (reachable) link.onIncoming(SocketConn(s)) else s.close()
                 }
             }
         }

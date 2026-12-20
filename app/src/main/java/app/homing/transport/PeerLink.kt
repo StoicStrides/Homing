@@ -15,7 +15,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
-import java.net.Socket
 
 /** Where the link keeps and delivers messages. The app backs this with the encrypted database. */
 interface PeerStore {
@@ -60,7 +59,7 @@ class PeerLink(
     private val myPrivate: ByteArray,
     private val myPublic: ByteArray,
     private val partnerPublic: ByteArray,
-    private val connector: suspend () -> Socket?,
+    private val connector: suspend () -> Conn?,
     private val store: PeerStore,
     private val via: String,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -73,7 +72,7 @@ class PeerLink(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var loop: Job? = null
 
-    private inner class Active(val socket: Socket, val session: PeerSession, val initiatorKey: ByteArray) {
+    private inner class Active(val socket: Conn, val session: PeerSession, val initiatorKey: ByteArray) {
         val newMessages = Channel<Unit>(Channel.CONFLATED)
         @Volatile var closed = false
         fun close() {
@@ -102,7 +101,7 @@ class PeerLink(
     }
 
     /** A connection arrived from the partner (through the local onion service or another route). */
-    fun onIncoming(socket: Socket) {
+    fun onIncoming(socket: Conn) {
         _status.value = _status.value.copy(incoming = _status.value.incoming + 1)
         scope.launch(Dispatchers.IO) { runSession(socket, initiatedByMe = false) }
     }
@@ -136,14 +135,14 @@ class PeerLink(
         }
     }
 
-    private suspend fun runSession(socket: Socket, initiatedByMe: Boolean) {
+    private suspend fun runSession(socket: Conn, initiatedByMe: Boolean) {
         val active = try {
-            socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+            socket.setReadTimeout(HANDSHAKE_TIMEOUT_MS)
             val session = runInterruptible(Dispatchers.IO) {
-                if (initiatedByMe) PeerSession.connect(socket.getInputStream(), socket.getOutputStream(), myPrivate, partnerPublic)
-                else PeerSession.accept(socket.getInputStream(), socket.getOutputStream(), myPrivate, partnerPublic)
+                if (initiatedByMe) PeerSession.connect(socket.input, socket.output, myPrivate, partnerPublic)
+                else PeerSession.accept(socket.input, socket.output, myPrivate, partnerPublic)
             }
-            socket.soTimeout = READ_TIMEOUT_MS
+            socket.setReadTimeout(READ_TIMEOUT_MS)
             Active(socket, session, if (initiatedByMe) myPublic else partnerPublic)
         } catch (e: Exception) {
             runCatching { socket.close() }

@@ -13,8 +13,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.torproject.jni.TorService
 import java.net.InetAddress
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import java.net.ServerSocket
-import java.net.Socket
 import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 
@@ -25,7 +27,7 @@ import kotlin.coroutines.resume
  * theirs the same way. Neither phone learns the other's IP address, it works behind any mobile
  * network, and Tor relays only ever see encrypted traffic they can't link to either phone.
  */
-class TorLink(private val context: Context, private val keys: OnionKeys, private val onIncoming: (Socket) -> Unit) {
+class TorLink(private val context: Context, private val keys: OnionKeys, private val onIncoming: (Conn) -> Unit) {
     enum class State { OFF, STARTING, READY, FAILED }
 
     private val _state = MutableStateFlow(State.OFF)
@@ -45,7 +47,10 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     /** Whether this phone could reach its own onion service through the Tor network. */
     val selfTest: StateFlow<String> = _selfTest.asStateFlow()
     private var connection: ServiceConnection? = null
-    private var server: ServerSocket? = null
+    private var server: LocalServerSocket? = null
+    private var serverSocket: LocalSocket? = null
+    @Volatile private var listening = false
+    private val socketFile = java.io.File(java.io.File(context.filesDir, "tor"), "incoming.sock")
     private var serviceId: String? = null
 
     /** Starts Tor, waits for it to connect to the network, then publishes the onion service. */
@@ -70,22 +75,29 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
             @Suppress("UNREACHABLE_CODE") null
         } ?: return fail("Tor didn't finish connecting within 3 minutes")
 
-        val listener = ServerSocket(0, 10, InetAddress.getLoopbackAddress())
+        // Tor hands incoming onion connections to a local socket file rather than a TCP port: on Android,
+        // Tor's connection to a loopback TCP port failed ("errno 115"), while a Unix socket avoids that path.
+        val listener = runCatching { openLocalListener() }.getOrElse { return fail("Couldn't open the local socket: ${PeerLink.describe(it)}") }
         server = listener
+        listening = true
         thread(name = "homing-onion-accept", isDaemon = true) {
-            while (!listener.isClosed) {
+            while (listening) {
                 val socket = runCatching { listener.accept() }.getOrNull() ?: break
+                if (!listening) {
+                    runCatching { socket.close() }
+                    break
+                }
                 if (selfTestWaiting) {
                     // Our own self-test arriving back through Tor, not the partner.
                     selfTestArrived = true
                     runCatching { socket.close() }
                 } else {
-                    onIncoming(socket)
+                    onIncoming(LocalConn(socket))
                 }
             }
         }
         val result = runCatching {
-            control.addOnion(keys.torKeyBlob(), mapOf(ONION_PORT to "127.0.0.1:${listener.localPort}"))
+            control.addOnion(keys.torKeyBlob(), mapOf(ONION_PORT to "unix:${socketFile.absolutePath}"))
         }.getOrElse { return fail("Couldn't publish the onion service: ${PeerLink.describe(it)}") }
         serviceId = result["onionAddress"] ?: result["ServiceID"]
         _detail.value = "Tor ready · onion service ${serviceId?.take(6) ?: "?"}… · SOCKS port $socksPort"
@@ -94,12 +106,45 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     }
 
     /** Opens a connection to the partner's onion service through Tor. Throws with the reason if it can't. */
-    fun connect(onionAddress: String): Socket {
+    fun connect(onionAddress: String): Conn {
         val service = tor ?: throw java.io.IOException("Tor isn't running")
         if (_state.value != State.READY) throw java.io.IOException("Tor isn't ready (${_state.value})")
         if (OnionKeys.parse(onionAddress) == null) throw java.io.IOException("Partner's onion address is invalid")
         if (socksPort <= 0) throw java.io.IOException("Tor's SOCKS port isn't known")
-        return Socks5.connect("127.0.0.1", socksPort, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS)
+        return SocketConn(Socks5.connect("127.0.0.1", socksPort, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS))
+    }
+
+    private fun openLocalListener(): LocalServerSocket {
+        socketFile.parentFile?.mkdirs()
+        socketFile.delete()
+        val bound = LocalSocket(LocalSocket.SOCKET_STREAM)
+        bound.bind(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+        serverSocket = bound
+        return LocalServerSocket(bound.fileDescriptor)
+    }
+
+    private fun closeLocalListener() {
+        if (!listening && server == null) return
+        listening = false
+        // Closing a LocalServerSocket doesn't always wake a thread blocked in accept(), so connect once to wake it.
+        runCatching {
+            LocalSocket().use { it.connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)) }
+        }
+        runCatching { server?.close() }
+        runCatching { serverSocket?.close() }
+        socketFile.delete()
+        server = null
+        serverSocket = null
+    }
+
+    /** A connection from Tor arriving on the local socket file. */
+    private class LocalConn(private val socket: LocalSocket) : Conn {
+        override val input get() = socket.inputStream
+        override val output get() = socket.outputStream
+        override fun setReadTimeout(ms: Int) {
+            socket.soTimeout = ms
+        }
+        override fun close() = socket.close()
     }
 
     /**
@@ -178,9 +223,8 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
 
     fun stop() {
         runCatching { serviceId?.let { tor?.torControlConnection?.delOnion(it) } }
-        runCatching { server?.close() }
+        closeLocalListener()
         connection?.let { runCatching { context.unbindService(it) } }
-        server = null
         serviceId = null
         connection = null
         tor = null
