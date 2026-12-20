@@ -1,0 +1,65 @@
+package app.homing.data
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+/** This phone's own identity. Exactly one row (id = 0). */
+@Entity(tableName = "identity")
+class IdentityEntity(
+    @PrimaryKey val id: Int = 0,
+    val displayName: String,
+    val phoneNumber: String,
+    val x25519Private: ByteArray,
+    val ed25519Private: ByteArray,
+    val createdAt: Long,
+)
+
+/** The paired partner phone. At most one row (id = 0). */
+@Entity(tableName = "partner")
+class PartnerEntity(
+    @PrimaryKey val id: Int = 0,
+    val displayName: String,
+    val phoneNumber: String,
+    val onionAddress: String,
+    val x25519Public: ByteArray,
+    val ed25519Public: ByteArray,
+    val safetyNumber: String,
+    val pairedAt: Long,
+    val status: String = STATUS_ACTIVE,
+) {
+    companion object {
+        const val STATUS_ACTIVE = "active"
+        const val STATUS_LOST = "lost"
+    }
+}
+
+/** App lock settings and PIN hashes. Exactly one row (id = 0). */
+@Entity(tableName = "lock_config")
+class LockConfigEntity(
+    @PrimaryKey val id: Int = 0,
+    val pinSalt: ByteArray,
+    val pinHash: ByteArray,
+    val duressSalt: ByteArray,
+    val duressHash: ByteArray,
+    val failedAttempts: Int = 0,
+    val lockedUntil: Long = 0,
+    val biometricEnabled: Boolean = false,
+    /** False when no duress PIN is set; the stored duress hash is then random and can't match. */
+    @ColumnInfo(defaultValue = "1") val duressEnabled: Boolean = true,
+    /** Off by default: screenshots, screen recording and the recent-apps preview are blocked. */
+    @ColumnInfo(defaultValue = "0") val allowScreenshots: Boolean = false,
+)
+
+/** Safety events. Unsent events are delivered once transports exist (milestone 3). */
+@Entity(tableName = "events")
+class EventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val type: String,
+    val createdAt: Long,
+    val sent: Boolean = false,
+) {
+    companion object {
+        const val TYPE_DURESS = "duress"
+    }
+}

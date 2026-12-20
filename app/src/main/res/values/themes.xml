@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Homing" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/homing_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="homing_background">#FF0D0C11</color>
+    <color name="homing_midnight">#FF07070A</color>
+</resources>

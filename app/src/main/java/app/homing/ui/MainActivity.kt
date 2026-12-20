@@ -1,0 +1,147 @@
+package app.homing.ui
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.homing.ui.screens.HomeScreen
+import app.homing.ui.screens.LockScreen
+import app.homing.ui.screens.QrScanner
+import app.homing.ui.screens.SetupScreen
+import app.homing.ui.theme.HomingBackground
+import app.homing.ui.theme.HomingTheme
+
+class MainActivity : FragmentActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    /** Locks the app whenever it leaves the screen. */
+    private val lockOnBackground = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) = vm.lock()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Block screenshots, screen recording and the recent-apps preview.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        enableEdgeToEdge()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(lockOnBackground)
+
+        val biometricAvailable = BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
+
+        setContent {
+            HomingTheme {
+                HomingBackground {
+                    val screen by vm.screen.collectAsStateWithLifecycle()
+                    val lock by vm.lock.collectAsStateWithLifecycle()
+                    val security by vm.security.collectAsStateWithLifecycle()
+                    LaunchedEffect(security.screenshotsAllowed) { applyScreenshotSetting(security.screenshotsAllowed) }
+                    val partner by vm.partner.collectAsStateWithLifecycle()
+                    val myCode by vm.myCode.collectAsStateWithLifecycle()
+                    val scanning by vm.scanning.collectAsStateWithLifecycle()
+                    val scan by vm.scan.collectAsStateWithLifecycle()
+                    val crashReport by vm.crashReport.collectAsStateWithLifecycle()
+
+                    AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { current ->
+                        when (current) {
+                            Screen.LOADING -> Unit
+                            Screen.SETUP -> SetupScreen(
+                                biometricAvailable = biometricAvailable,
+                                confirmBiometric = { onResult -> promptBiometric("Turn on biometric unlock", onResult) },
+                                onComplete = vm::completeSetup,
+                            )
+                            Screen.LOCKED -> LockScreen(
+                                state = lock,
+                                biometricEnabled = security.biometricEnabled && biometricAvailable,
+                                onSubmit = vm::unlock,
+                                onBiometric = { promptBiometric("Unlock Homing") { ok -> if (ok) vm.unlockWithBiometric() } },
+                                onLockoutEnded = vm::refreshLockState,
+                            )
+                            Screen.HOME -> if (scanning) {
+                                QrScanner(onCode = vm::onCodeScanned, onCancel = vm::stopScanning)
+                            } else {
+                                HomeScreen(
+                                    partner = partner,
+                                    myCode = myCode,
+                                    scan = scan,
+                                    security = security,
+                                    biometricAvailable = biometricAvailable,
+                                    crashReport = crashReport,
+                                    onScan = vm::startScanning,
+                                    onConfirmPairing = vm::confirmPairing,
+                                    onDismissScan = vm::dismissScan,
+                                    onUnpair = vm::unpair,
+                                    onBiometricChange = { enable ->
+                                        if (enable) {
+                                            promptBiometric("Turn on biometric unlock") { ok -> if (ok) vm.setBiometricEnabled(true) }
+                                        } else {
+                                            vm.setBiometricEnabled(false)
+                                        }
+                                    },
+                                    onScreenshotsChange = vm::setScreenshotsAllowed,
+                                    onSetDuress = vm::setDuressPin,
+                                    onTurnOffDuress = vm::turnOffDuress,
+                                    onDismissCrashReport = vm::dismissCrashReport,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Screenshots stay blocked unless the person has turned them on in Settings. */
+    private fun applyScreenshotSetting(allowed: Boolean) {
+        if (allowed) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    override fun onDestroy() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(lockOnBackground)
+        super.onDestroy()
+    }
+
+    private fun promptBiometric(title: String, onResult: (Boolean) -> Unit) {
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(true)
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onResult(false)
+            },
+        )
+        prompt.authenticate(
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle("Fingerprint or face")
+                .setAllowedAuthenticators(AUTHENTICATORS)
+                .setNegativeButtonText("Use PIN")
+                .build(),
+        )
+    }
+
+    private companion object {
+        /** Fingerprint, plus face unlock on phones where it's classed as weaker (as on many Samsungs). */
+        const val AUTHENTICATORS = BIOMETRIC_STRONG or BIOMETRIC_WEAK
+    }
+}
