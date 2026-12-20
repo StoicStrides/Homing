@@ -15,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -43,6 +44,12 @@ data class SharingStatus(
     val running: Boolean = false,
     val paused: Boolean = false,
     val mode: MotionMode = MotionMode.MOVING,
+    /** False when location is switched off in the phone's settings. */
+    val gpsEnabled: Boolean = true,
+    /** Satellites the GPS can see, and how many it's using for a fix. */
+    val satellitesInView: Int = 0,
+    val satellitesUsed: Int = 0,
+    val preciseLocation: Boolean = true,
 )
 
 /**
@@ -59,6 +66,20 @@ class LocationService : Service() {
     private var lastCleanup = 0L
 
     private val gpsListener = LocationListener { location -> onLocation(location) }
+    private val passiveListener = LocationListener { location -> onLocation(location) }
+    private var lastStoredTime: Long? = null
+
+    private val gnssCallback = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            var used = 0
+            for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+            _status.value = _status.value.copy(satellitesInView = status.satelliteCount, satellitesUsed = used)
+        }
+
+        override fun onStopped() {
+            _status.value = _status.value.copy(satellitesInView = 0, satellitesUsed = 0)
+        }
+    }
 
     private val motionListener = object : TriggerEventListener() {
         override fun onTrigger(event: TriggerEvent?) {
@@ -76,7 +97,7 @@ class LocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!hasLocationPermission(this)) {
+        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -112,11 +133,21 @@ class LocationService : Service() {
     @SuppressLint("MissingPermission")
     private fun restartUpdates() {
         stopUpdates()
-        if (!hasLocationPermission(this) || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) return
+        val gpsOn = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        _status.value = _status.value.copy(gpsEnabled = gpsOn, preciseLocation = hasLocationPermission(this))
+        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) return
+        seedFromLastKnown()
+        // Positions the phone has already worked out for other apps. Listening costs no battery
+        // and sends nothing anywhere; it just means Homing doesn't wait for its own GPS fix indoors.
+        locationManager.requestLocationUpdates(
+            LocationManager.PASSIVE_PROVIDER, 30_000L, 0f, passiveListener, Looper.getMainLooper(),
+        )
+        listening = true
+        if (!gpsOn || !hasLocationPermission(this)) return
         locationManager.requestLocationUpdates(
             LocationManager.GPS_PROVIDER, policy.intervalMs(), 0f, gpsListener, Looper.getMainLooper(),
         )
-        listening = true
+        locationManager.registerGnssStatusCallback(gnssCallback, android.os.Handler(Looper.getMainLooper()))
         if (policy.mode != MotionMode.MOVING) {
             sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.requestTriggerSensor(motionListener, it) }
         }
@@ -124,21 +155,43 @@ class LocationService : Service() {
     }
 
     private fun stopUpdates() {
-        if (listening) locationManager.removeUpdates(gpsListener)
+        if (listening) {
+            locationManager.removeUpdates(gpsListener)
+            locationManager.removeUpdates(passiveListener)
+            locationManager.unregisterGnssStatusCallback(gnssCallback)
+        }
         listening = false
         sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.cancelTriggerSensor(motionListener, it) }
     }
 
+    /** Shows the phone's most recent known position straight away, if it's from the last few hours. */
+    @SuppressLint("MissingPermission")
+    private fun seedFromLastKnown() {
+        if (lastStoredTime != null) return
+        val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { provider -> runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() }
+            .map(::toFix)
+        FixFilter.bestSeed(candidates, System.currentTimeMillis())?.let { store(it, updatePolicy = false) }
+    }
+
+    private fun toFix(location: Location) = Fix(
+        time = location.time,
+        latitude = location.latitude,
+        longitude = location.longitude,
+        accuracyM = if (location.hasAccuracy()) location.accuracy else 500f,
+        speedMps = if (location.hasSpeed()) location.speed else null,
+    )
+
     private fun onLocation(location: Location) {
+        val fix = toFix(location)
+        store(fix, updatePolicy = FixFilter.affectsPolicy(fix))
+    }
+
+    private fun store(fix: Fix, updatePolicy: Boolean) {
+        if (!FixFilter.shouldStore(fix, lastStoredTime)) return
+        lastStoredTime = fix.time
         val battery = batteryPercent()
-        val fix = Fix(
-            time = location.time,
-            latitude = location.latitude,
-            longitude = location.longitude,
-            accuracyM = if (location.hasAccuracy()) location.accuracy else 50f,
-            speedMps = if (location.hasSpeed()) location.speed else null,
-        )
-        val modeChanged = policy.onFix(fix, battery)
+        val modeChanged = updatePolicy && policy.onFix(fix, battery)
         scope.launch {
             val dao = HomingDatabase.get(this@LocationService).dao()
             dao.addPoint(
@@ -206,6 +259,9 @@ class LocationService : Service() {
 
         fun hasLocationPermission(context: Context) =
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        fun hasApproximatePermission(context: Context) =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
         fun hasBackgroundPermission(context: Context) =
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED

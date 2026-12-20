@@ -85,3 +85,28 @@ class LocationPolicy(
         }
     }
 }
+
+/**
+ * Which location fixes to keep. Fixes come from the phone's GPS, or second-hand from the
+ * "passive" provider (positions the phone already worked out for other apps; Homing never asks
+ * Google or anyone else for one).
+ */
+object FixFilter {
+    /** Fixes worse than this are too vague to show at all. */
+    const val MAX_STORED_ACCURACY_M = 2_000f
+
+    /** Only fixes this good decide whether you're moving, so rough fixes don't cause false "moving". */
+    const val MAX_POLICY_ACCURACY_M = 100f
+
+    /** A remembered fix older than this isn't worth showing when sharing starts. */
+    const val MAX_SEED_AGE_MS = 6 * 60 * 60_000L
+
+    fun shouldStore(fix: Fix, lastStoredTime: Long?): Boolean =
+        fix.accuracyM <= MAX_STORED_ACCURACY_M && (lastStoredTime == null || fix.time > lastStoredTime)
+
+    fun affectsPolicy(fix: Fix): Boolean = fix.accuracyM <= MAX_POLICY_ACCURACY_M
+
+    /** Picks the newest usable remembered fix to show straight away, or null. */
+    fun bestSeed(candidates: List<Fix>, now: Long): Fix? =
+        candidates.filter { now - it.time in 0..MAX_SEED_AGE_MS && it.accuracyM <= MAX_STORED_ACCURACY_M }.maxByOrNull { it.time }
+}

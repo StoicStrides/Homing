@@ -166,7 +166,14 @@ private fun StatusPanel(partner: PartnerEntity, me: LocationPointEntity?, status
 }
 
 private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatus): String {
-    if (me == null) return "Waiting for a GPS fix. Being outdoors helps."
+    if (me == null) {
+        return when {
+            !status.gpsEnabled -> "Location is turned off in your phone's settings."
+            !status.preciseLocation -> "Homing only has approximate location. Allow precise location in its app settings."
+            status.satellitesInView == 0 -> "Searching for GPS satellites. Being outdoors or by a window helps."
+            else -> "Searching for GPS: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked. Being outdoors helps."
+        }
+    }
     val mins = ((now - me.time) / 60_000).coerceAtLeast(0)
     val ago = when {
         mins < 1 -> "just now"
@@ -178,7 +185,8 @@ private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatu
         MotionMode.STILL -> "still"
         MotionMode.LOW_BATTERY -> "battery saver"
     }
-    return "Updated $ago · ${me.batteryPercent}% · $mode"
+    val gps = if (!status.gpsEnabled) " · location off" else ""
+    return "Updated $ago · ${me.batteryPercent}% · $mode$gps"
 }
 
 @Composable

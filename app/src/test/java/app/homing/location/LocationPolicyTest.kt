@@ -82,3 +82,33 @@ class LocationPolicyTest {
         assertTrue(east in 685.0..700.0)
     }
 }
+
+class FixFilterTest {
+    private fun fix(time: Long, accuracy: Float) = Fix(time, 51.5, -0.12, accuracy, null)
+
+    @Test
+    fun storesNewReasonableFixesOnly() {
+        assertTrue(FixFilter.shouldStore(fix(1_000, 15f), null))
+        assertTrue(FixFilter.shouldStore(fix(2_000, 900f), 1_000))
+        assertFalse(FixFilter.shouldStore(fix(1_000, 15f), 1_000))
+        assertFalse(FixFilter.shouldStore(fix(500, 15f), 1_000))
+        assertFalse(FixFilter.shouldStore(fix(2_000, 5_000f), 1_000))
+    }
+
+    @Test
+    fun roughFixesDontChangeMovingOrStill() {
+        assertTrue(FixFilter.affectsPolicy(fix(0, 20f)))
+        assertFalse(FixFilter.affectsPolicy(fix(0, 400f)))
+    }
+
+    @Test
+    fun seedsWithTheNewestRecentFix() {
+        val now = 10 * 60 * 60_000L
+        val old = fix(now - 8 * 60 * 60_000L, 10f)
+        val recentGps = fix(now - 30 * 60_000L, 12f)
+        val newerRough = fix(now - 5 * 60_000L, 300f)
+        assertEquals(newerRough, FixFilter.bestSeed(listOf(old, recentGps, newerRough), now))
+        assertEquals(null, FixFilter.bestSeed(listOf(old), now))
+        assertEquals(null, FixFilter.bestSeed(emptyList(), now))
+    }
+}
