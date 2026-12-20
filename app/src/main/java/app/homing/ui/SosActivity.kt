@@ -79,7 +79,11 @@ import app.homing.security.PinRules
 import app.homing.transport.SmsLink
 import app.homing.ui.theme.HomingColors
 import app.homing.ui.theme.HomingTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -99,16 +103,18 @@ class SosActivity : ComponentActivity() {
         val context = applicationContext
         setContent {
             HomingTheme {
-                val safety by remember { SafetyStore.flow(context) }.collectAsState(initial = null)
-                val partner by remember { HomingDatabase.get(context).dao().partnerFlow() }.collectAsState(initial = null)
+                // The database opens off the main thread: this screen can be the first thing to start the app.
+                val safety by remember { flow { emitAll(SafetyStore.flow(context)) }.flowOn(Dispatchers.IO) }.collectAsState(initial = null)
+                val partner by remember { flow { emitAll(HomingDatabase.get(context).dao().partnerFlow()) }.flowOn(Dispatchers.IO) }
+                    .collectAsState(initial = null)
                 val state = safety ?: return@HomingTheme
                 SosScreen(
                     state = state,
                     partner = partner,
                     showSilent = showSilent,
-                    onStart = { SosController.start(context, silent = false) },
+                    onStart = { SosController.run { SosController.start(context, silent = false) } },
                     checkPin = { pin -> HomingRepository(HomingDatabase.get(context).dao()).checkSosPin(pin) },
-                    onEnd = { duress -> if (duress) SosController.endUnderDuress(context) else SosController.end(context) },
+                    onEnd = { duress -> SosController.run { if (duress) SosController.endUnderDuress(context) else SosController.end(context) } },
                     onClose = ::finish,
                 )
             }

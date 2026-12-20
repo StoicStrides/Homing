@@ -114,7 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val repository = withContext(Dispatchers.IO) { HomingRepository(
                     HomingDatabase.get(getApplication()).dao(),
-                    onDuress = { SosController.start(getApplication(), silent = true, duress = true) },
+                    onDuress = { SosController.run { SosController.start(getApplication(), silent = true, duress = true) } },
                 ) }
             repoState.value = repository
             _crashReport.value = withContext(Dispatchers.IO) { CrashLog.read(getApplication()) }

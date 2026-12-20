@@ -12,12 +12,22 @@ import app.homing.location.LocationService
 import app.homing.transport.SmsLink
 import app.homing.transport.SmsPayload
 import app.homing.transport.WireMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * This phone's SOS. Starting one tells the partner straight away over the internet and by text,
  * then the location service shares every 10 seconds until it's ended with the main PIN.
  */
 object SosController {
+    /** SOS work runs here rather than in a screen's scope, so closing the screen can't cut it short. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Runs [block] in [scope] and waits for it; if the caller is cancelled, the work still finishes. */
+    suspend fun run(block: suspend () -> Unit) = scope.launch { block() }.join()
+
     /** How often a text update is sent during an SOS, when the internet link isn't getting through. */
     const val TEXT_INTERVAL_MS = 2 * 60_000L
 
