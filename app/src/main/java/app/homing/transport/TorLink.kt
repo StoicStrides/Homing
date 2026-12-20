@@ -128,10 +128,38 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         }
     }
 
-    /** The last lines of Tor's own log, with onion and IP addresses shortened or removed. */
-    fun recentLog(lines: Int = 15): List<String> = runCatching {
-        logFile.readLines().takeLast(lines).map(::redact)
+    /**
+     * Tor's own log for diagnostics, with onion and IP addresses shortened or removed: its version and
+     * any warnings from the start, then the latest lines about connections and onion services.
+     */
+    fun recentLog(lines: Int = 30): List<String> = runCatching {
+        val all = tail(logFile, 256 * 1024)
+        val head = all.filter { "Tor 0." in it || "[warn]" in it || "[err]" in it }.take(8)
+        val boring = listOf("Circuit build expiry", "Bootstrapped", "TLS groups")
+        val recent = all.filter { line -> boring.none { it in line } }.takeLast(lines)
+        (head + listOf("…") + recent).distinct().map(::redact)
     }.getOrDefault(emptyList())
+
+    /** Whether Tor has built and is publishing this phone's onion service descriptor. */
+    fun descriptorStatus(): String {
+        val id = serviceId?.removeSuffix(".onion") ?: return "no onion service"
+        val control = tor?.torControlConnection ?: return "Tor not connected"
+        return runCatching {
+            val d = control.getInfo("hs/service/desc/id/$id")
+            "built (${d.length} characters)"
+        }.getOrElse { "not available: ${PeerLink.describe(it)}" }
+    }
+
+    private fun tail(file: java.io.File, maxBytes: Int): List<String> {
+        if (!file.exists()) return emptyList()
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val start = (raf.length() - maxBytes).coerceAtLeast(0)
+            raf.seek(start)
+            val bytes = ByteArray((raf.length() - start).toInt())
+            raf.readFully(bytes)
+            return String(bytes, Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        }
+    }
 
     /**
      * Homing's Tor settings: its own SOCKS port with Tor's detailed error codes switched on, and Tor's
@@ -143,7 +171,8 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         logFile.delete()
         TorService.getTorrc(context).writeText(
             "SocksPort 127.0.0.1:$socksPort ExtendedErrors\n" +
-                "Log notice file ${logFile.absolutePath}\n",
+                // Temporary, while the onion connection is being diagnosed: detail for connections and onion services.
+                "Log [app,edge,rend]info notice file ${logFile.absolutePath}\n",
         )
     }
 

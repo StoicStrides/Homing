@@ -462,7 +462,10 @@ class LocationService : Service() {
         }
 
         /** Tor's recent log lines, redacted, for diagnostics. */
-        fun torLog(): List<String> = instance?.torLink?.recentLog() ?: emptyList()
+        fun torLog(): List<String> {
+            val tor = instance?.torLink ?: return emptyList()
+            return listOf("Own descriptor: " + tor.descriptorStatus()) + tor.recentLog()
+        }
 
         private val _torDetail = MutableStateFlow("Off")
         val torDetail: StateFlow<String> = _torDetail.asStateFlow()
