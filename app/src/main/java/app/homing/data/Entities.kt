@@ -47,6 +47,8 @@ class LockConfigEntity(
     val biometricEnabled: Boolean = false,
     /** False when no duress PIN is set; the stored duress hash is then random and can't match. */
     @ColumnInfo(defaultValue = "1") val duressEnabled: Boolean = true,
+    /** Off by default: screenshots, screen recording and the recent-apps preview are blocked. */
+    @ColumnInfo(defaultValue = "0") val allowScreenshots: Boolean = false,
 )
 
 /** Safety events. Unsent events are delivered once transports exist (milestone 3). */

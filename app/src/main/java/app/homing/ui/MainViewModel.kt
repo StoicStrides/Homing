@@ -32,6 +32,7 @@ data class LockUi(
 data class SecurityUi(
     val biometricEnabled: Boolean = false,
     val duressEnabled: Boolean = false,
+    val screenshotsAllowed: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -172,6 +173,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setScreenshotsAllowed(allowed: Boolean) {
+        viewModelScope.launch {
+            repo.setScreenshotsAllowed(allowed)
+            refreshSecurity()
+        }
+    }
+
     /** Sets or changes the duress PIN. [onResult] receives null on success, or a message to show. */
     fun setDuressPin(mainPin: String, duressPin: String, onResult: (String?) -> Unit) {
         viewModelScope.launch {
@@ -195,7 +203,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshSecurity() {
-        _security.value = SecurityUi(biometricEnabled = repo.biometricEnabled(), duressEnabled = repo.duressEnabled())
+        _security.value = SecurityUi(
+            biometricEnabled = repo.biometricEnabled(),
+            duressEnabled = repo.duressEnabled(),
+            screenshotsAllowed = repo.screenshotsAllowed(),
+        )
     }
 
     private suspend fun enterHome() {

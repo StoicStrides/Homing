@@ -44,6 +44,7 @@ fun SettingsScreen(
     security: SecurityUi,
     biometricAvailable: Boolean,
     onBiometricChange: (Boolean) -> Unit,
+    onScreenshotsChange: (Boolean) -> Unit,
     onSetDuress: (mainPin: String, duressPin: String, onResult: (String?) -> Unit) -> Unit,
     onTurnOffDuress: (mainPin: String, onResult: (String?) -> Unit) -> Unit,
     onUnpair: () -> Unit,
@@ -105,6 +106,28 @@ fun SettingsScreen(
             Row {
                 QuietButton(if (security.duressEnabled) "Change" else "Set up", { notice = null; duressMode = DuressMode.SET }, color = HomingColors.Blush)
                 if (security.duressEnabled) QuietButton("Turn off", { notice = null; duressMode = DuressMode.OFF })
+            }
+        }
+
+        HomingCard(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Allow screenshots", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (security.screenshotsAllowed) {
+                            "On. Screenshots and screen recordings can capture what Homing shows, and it appears in your recent apps."
+                        } else {
+                            "Off. Homing's screens can't be captured or seen in your recent apps."
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                    )
+                }
+                Switch(
+                    checked = security.screenshotsAllowed,
+                    onCheckedChange = onScreenshotsChange,
+                    colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
+                )
             }
         }
 

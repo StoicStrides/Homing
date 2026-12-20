@@ -153,6 +153,10 @@ class HomingRepository(
     suspend fun lockoutRemainingMs(): Long =
         dao.lockConfig()?.let { LockoutPolicy.remainingMs(it.lockedUntil, clock()) } ?: 0
 
+    suspend fun screenshotsAllowed(): Boolean = dao.lockConfig()?.allowScreenshots == true
+
+    suspend fun setScreenshotsAllowed(allowed: Boolean) = dao.setAllowScreenshots(allowed)
+
     suspend fun biometricEnabled(): Boolean = dao.lockConfig()?.biometricEnabled == true
 
     suspend fun setBiometricEnabled(enabled: Boolean) = dao.setBiometric(enabled)

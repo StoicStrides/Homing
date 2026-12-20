@@ -46,6 +46,9 @@ interface HomingDao {
     @Query("UPDATE lock_config SET duressSalt = :salt, duressHash = :hash, duressEnabled = :enabled WHERE id = 0")
     suspend fun setDuress(salt: ByteArray, hash: ByteArray, enabled: Boolean)
 
+    @Query("UPDATE lock_config SET allowScreenshots = :allowed WHERE id = 0")
+    suspend fun setAllowScreenshots(allowed: Boolean)
+
     @Query("UPDATE lock_config SET biometricEnabled = :enabled WHERE id = 0")
     suspend fun setBiometric(enabled: Boolean)
 
@@ -55,7 +58,7 @@ interface HomingDao {
 
 @Database(
     entities = [IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -66,6 +69,13 @@ abstract class HomingDatabase : RoomDatabase() {
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE lock_config ADD COLUMN duressEnabled INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        /** Version 3 adds the screenshot setting, off by default. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lock_config ADD COLUMN allowScreenshots INTEGER NOT NULL DEFAULT 0")
             }
         }
 
@@ -80,7 +90,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

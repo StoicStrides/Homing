@@ -13,6 +13,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -50,6 +51,7 @@ class MainActivity : FragmentActivity() {
                     val screen by vm.screen.collectAsStateWithLifecycle()
                     val lock by vm.lock.collectAsStateWithLifecycle()
                     val security by vm.security.collectAsStateWithLifecycle()
+                    LaunchedEffect(security.screenshotsAllowed) { applyScreenshotSetting(security.screenshotsAllowed) }
                     val partner by vm.partner.collectAsStateWithLifecycle()
                     val myCode by vm.myCode.collectAsStateWithLifecycle()
                     val scanning by vm.scanning.collectAsStateWithLifecycle()
@@ -92,6 +94,7 @@ class MainActivity : FragmentActivity() {
                                             vm.setBiometricEnabled(false)
                                         }
                                     },
+                                    onScreenshotsChange = vm::setScreenshotsAllowed,
                                     onSetDuress = vm::setDuressPin,
                                     onTurnOffDuress = vm::turnOffDuress,
                                     onDismissCrashReport = vm::dismissCrashReport,
@@ -101,6 +104,15 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /** Screenshots stay blocked unless the person has turned them on in Settings. */
+    private fun applyScreenshotSetting(allowed: Boolean) {
+        if (allowed) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
