@@ -154,6 +154,15 @@ fun SettingsScreen(
             )
         }
 
+        HomingCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Map data", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "© OpenStreetMap contributors, available under the Open Database Licence. Map tiles built with Protomaps.",
+                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+            )
+        }
+
         if (partner != null) {
             var showCode by remember { mutableStateOf(false) }
             HomingCard(modifier = Modifier.fillMaxWidth()) {

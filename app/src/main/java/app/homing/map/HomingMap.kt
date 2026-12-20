@@ -81,6 +81,8 @@ fun HomingMap(
         mapView.getMapAsync { m ->
             map = m
             m.uiSettings.isLogoEnabled = false
+            // The map data credit is shown in Settings instead of a button on the map.
+            m.uiSettings.isAttributionEnabled = false
             m.uiSettings.isCompassEnabled = true
             m.uiSettings.isRotateGesturesEnabled = true
             m.setMinZoomPreference(4.0)
