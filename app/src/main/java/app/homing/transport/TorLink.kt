@@ -216,8 +216,7 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         logFile.delete()
         TorService.getTorrc(context).writeText(
             "SocksPort 127.0.0.1:$socksPort ExtendedErrors\n" +
-                // Temporary, while the onion connection is being diagnosed: detail for connections and onion services.
-                "Log [app,edge,rend]info notice file ${logFile.absolutePath}\n",
+                "Log notice file ${logFile.absolutePath}\n",
         )
     }
 
