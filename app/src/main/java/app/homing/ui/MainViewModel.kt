@@ -84,6 +84,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _importProgress = MutableStateFlow<Float?>(null)
     val importProgress: StateFlow<Float?> = _importProgress.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow<app.homing.location.DiagnosticsSummary?>(null)
+    val diagnostics: StateFlow<app.homing.location.DiagnosticsSummary?> = _diagnostics.asStateFlow()
+
+    fun loadDiagnostics() {
+        viewModelScope.launch { _diagnostics.value = repo.diagnostics(24) }
+    }
+
     private val _importError = MutableStateFlow<String?>(null)
     val importError: StateFlow<String?> = _importError.asStateFlow()
 

@@ -78,6 +78,7 @@ fun HomeScreen(
     onTurnOffDuress: (mainPin: String, onResult: (String?) -> Unit) -> Unit,
     onDismissCrashReport: () -> Unit,
     mapContent: @Composable (openSettings: () -> Unit) -> Unit,
+    settingsExtras: SettingsExtras,
 ) {
     var showSettings by remember { mutableStateOf(false) }
     val state = when {
@@ -115,6 +116,9 @@ fun HomeScreen(
                 onTurnOffDuress = onTurnOffDuress,
                 onUnpair = { onUnpair(); showSettings = false },
                 onBack = { showSettings = false },
+                diagnostics = settingsExtras.diagnostics,
+                status = settingsExtras.status,
+                onLoadDiagnostics = settingsExtras.onLoadDiagnostics,
             )
             return@AnimatedContent
         }
@@ -239,3 +243,10 @@ private fun qrBitmap(text: String, size: Int): Bitmap {
     val pixels = IntArray(size * size) { i -> if (matrix[i % size, i / size]) 0xFF07070A.toInt() else 0xFFFFFFFF.toInt() }
     return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
 }
+
+/** Settings items that come from location sharing. */
+data class SettingsExtras(
+    val diagnostics: app.homing.location.DiagnosticsSummary?,
+    val status: app.homing.location.SharingStatus,
+    val onLoadDiagnostics: () -> Unit,
+)

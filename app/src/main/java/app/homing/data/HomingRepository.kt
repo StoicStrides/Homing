@@ -2,6 +2,7 @@ package app.homing.data
 
 import app.homing.crypto.Identity
 import app.homing.crypto.SafetyNumber
+import app.homing.location.DiagnosticsSummary
 import app.homing.pairing.PairingPayload
 import app.homing.security.LockoutPolicy
 import app.homing.security.PinHasher
@@ -24,6 +25,24 @@ class HomingRepository(
     val partner: Flow<PartnerEntity?> = dao.partnerFlow()
     val sharing: Flow<SharingStateEntity?> = dao.sharingStateFlow()
     val myLatestPoint: Flow<LocationPointEntity?> = dao.latestPointFlow(LocationPointEntity.OWNER_ME)
+
+    /** A positions-free summary of the last [hours] of sharing, for the diagnostics page. */
+    suspend fun diagnostics(hours: Int): DiagnosticsSummary = withContext(Dispatchers.IO) {
+        val now = clock()
+        val since = now - hours * 3_600_000L
+        val points = dao.pointsSince(LocationPointEntity.OWNER_ME, since).map { Triple(it.time, it.accuracyM, it.source) }
+        val events = dao.diagnosticsSince(since)
+        val paused = mutableListOf<Pair<Long, Long>>()
+        var pausedAt: Long? = null
+        for (e in events) {
+            when (e.kind) {
+                DiagnosticsSummary.EVENT_PAUSED -> if (pausedAt == null) pausedAt = e.time
+                DiagnosticsSummary.EVENT_RESUMED -> pausedAt?.let { paused += it to e.time; pausedAt = null }
+            }
+        }
+        pausedAt?.let { paused += it to now }
+        DiagnosticsSummary.from(now, hours, points, events.map { it.time to it.kind }, paused)
+    }
 
     suspend fun sharingEnabled(): Boolean = dao.sharingState()?.enabled == true
 

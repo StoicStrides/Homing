@@ -76,12 +76,25 @@ class LocationPointEntity(
     val accuracyM: Float,
     val speedMps: Float?,
     val batteryPercent: Int,
+    /** Where the fix came from: "gps", "passive" (worked out for another app) or "seed" (last known at start). */
+    @ColumnInfo(defaultValue = "gps") val source: String = SOURCE_GPS,
 ) {
     companion object {
         const val OWNER_ME = "me"
         const val OWNER_PARTNER = "partner"
+        const val SOURCE_GPS = "gps"
+        const val SOURCE_PASSIVE = "passive"
+        const val SOURCE_SEED = "seed"
     }
 }
+
+/** Counts and timings for the diagnostics page: never positions. Kept for 7 days. */
+@Entity(tableName = "diagnostics", indices = [Index(value = ["time"])])
+class DiagnosticEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val time: Long,
+    val kind: String,
+)
 
 /** Whether location sharing has been switched on, and whether it's paused. Exactly one row (id = 0). */
 @Entity(tableName = "sharing_state")

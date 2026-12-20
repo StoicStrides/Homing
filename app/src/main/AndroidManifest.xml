@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- The map library asks for internet access; Homing doesn't use it, so it's removed. -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
@@ -44,6 +45,10 @@
             android:name=".location.LocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <receiver
+            android:name=".location.WatchdogReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".location.BootReceiver"

@@ -67,6 +67,15 @@ interface HomingDao {
     @Query("DELETE FROM location_points WHERE time < :before")
     suspend fun deletePointsBefore(before: Long): Int
 
+    @Insert
+    suspend fun addDiagnostic(event: DiagnosticEventEntity)
+
+    @Query("SELECT * FROM diagnostics WHERE time >= :since ORDER BY time")
+    suspend fun diagnosticsSince(since: Long): List<DiagnosticEventEntity>
+
+    @Query("DELETE FROM diagnostics WHERE time < :before")
+    suspend fun deleteDiagnosticsBefore(before: Long)
+
     @Query("SELECT * FROM sharing_state WHERE id = 0")
     suspend fun sharingState(): SharingStateEntity?
 
@@ -80,9 +89,9 @@ interface HomingDao {
 @Database(
     entities = [
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
-        LocationPointEntity::class, SharingStateEntity::class,
+        LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -119,6 +128,18 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 5 records where each fix came from, and adds the diagnostics log. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `location_points` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'gps'")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `diagnostics` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`time` INTEGER NOT NULL, `kind` TEXT NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diagnostics_time` ON `diagnostics` (`time`)")
+            }
+        }
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -130,7 +151,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }
