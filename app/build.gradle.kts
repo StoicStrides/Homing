@@ -1,13 +1,15 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
 
 android {
     namespace = "app.homing"
-    compileSdk = 35
+    // Compiled against Android 17 (needed by the Tor library); runtime behaviour still targets 35.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "app.homing"
@@ -47,15 +49,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
     }
     packaging {
         resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -92,13 +97,14 @@ dependencies {
     // permission and activity-result requests (it crashed the QR scanner). Require a current version.
     implementation(libs.androidx.fragment)
     implementation(libs.maplibre.android)
+    implementation(libs.tor.android)
 
     testImplementation(libs.junit)
 }
 
 // Privacy guard: until the encrypted transports arrive (milestone 3), Homing must not be able
 // to use the network at all. This fails the build if any code or library adds internet access.
-val verifyNoNetworkAccess by tasks.registering {
+val verifyNoNetworkAccess = tasks.register("verifyNoNetworkAccess") {
     dependsOn("processDebugMainManifest")
     val manifest = layout.buildDirectory.file("intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
     inputs.file(manifest)
