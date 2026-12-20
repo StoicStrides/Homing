@@ -36,6 +36,14 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     val detail: StateFlow<String> = _detail.asStateFlow()
 
     private var tor: TorService? = null
+    private var socksPort = 0
+    private val logFile = java.io.File(java.io.File(context.filesDir, "tor"), "notices.log")
+    @Volatile private var selfTestWaiting = false
+    @Volatile private var selfTestArrived = false
+
+    private val _selfTest = MutableStateFlow("not run yet")
+    /** Whether this phone could reach its own onion service through the Tor network. */
+    val selfTest: StateFlow<String> = _selfTest.asStateFlow()
     private var connection: ServiceConnection? = null
     private var server: ServerSocket? = null
     private var serviceId: String? = null
@@ -45,6 +53,7 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         if (_state.value == State.READY) return true
         _state.value = State.STARTING
         _detail.value = "Starting Tor"
+        writeTorrc()
         val service = bind() ?: return fail("Couldn't start Tor's service")
         val control = withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
             while (true) {
@@ -66,15 +75,20 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         thread(name = "homing-onion-accept", isDaemon = true) {
             while (!listener.isClosed) {
                 val socket = runCatching { listener.accept() }.getOrNull() ?: break
-                onIncoming(socket)
+                if (selfTestWaiting) {
+                    // Our own self-test arriving back through Tor, not the partner.
+                    selfTestArrived = true
+                    runCatching { socket.close() }
+                } else {
+                    onIncoming(socket)
+                }
             }
         }
         val result = runCatching {
             control.addOnion(keys.torKeyBlob(), mapOf(ONION_PORT to "127.0.0.1:${listener.localPort}"))
         }.getOrElse { return fail("Couldn't publish the onion service: ${PeerLink.describe(it)}") }
         serviceId = result["onionAddress"] ?: result["ServiceID"]
-        val socks = service.socksPort
-        _detail.value = "Tor ready · onion service ${serviceId?.take(6) ?: "?"}… · SOCKS port $socks"
+        _detail.value = "Tor ready · onion service ${serviceId?.take(6) ?: "?"}… · SOCKS port $socksPort"
         _state.value = State.READY
         return true
     }
@@ -84,9 +98,53 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         val service = tor ?: throw java.io.IOException("Tor isn't running")
         if (_state.value != State.READY) throw java.io.IOException("Tor isn't ready (${_state.value})")
         if (OnionKeys.parse(onionAddress) == null) throw java.io.IOException("Partner's onion address is invalid")
-        val port = service.socksPort
-        if (port <= 0) throw java.io.IOException("Tor's SOCKS port isn't known ($port)")
-        return Socks5.connect("127.0.0.1", port, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS)
+        if (socksPort <= 0) throw java.io.IOException("Tor's SOCKS port isn't known")
+        return Socks5.connect("127.0.0.1", socksPort, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS)
+    }
+
+    /**
+     * Connects to this phone's own onion service through the Tor network and back. If it works, the
+     * service is published and reachable; if not, the reason shows where the problem is.
+     */
+    suspend fun runSelfTest() {
+        if (_state.value != State.READY) {
+            _selfTest.value = "skipped: Tor isn't ready"
+            return
+        }
+        _selfTest.value = "running…"
+        selfTestArrived = false
+        selfTestWaiting = true
+        val started = System.currentTimeMillis()
+        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { Socks5.connect("127.0.0.1", socksPort, keys.address, ONION_PORT, CONNECT_TIMEOUT_MS).close() }
+        }
+        delay(1_500)
+        selfTestWaiting = false
+        val secs = (System.currentTimeMillis() - started) / 1000
+        _selfTest.value = when {
+            result.isFailure -> "failed after ${secs}s: ${PeerLink.describe(result.exceptionOrNull()!!)}"
+            selfTestArrived -> "OK: reached own onion service in ${secs}s"
+            else -> "connected in ${secs}s, but nothing arrived at the local listener"
+        }
+    }
+
+    /** The last lines of Tor's own log, with onion and IP addresses shortened or removed. */
+    fun recentLog(lines: Int = 15): List<String> = runCatching {
+        logFile.readLines().takeLast(lines).map(::redact)
+    }.getOrDefault(emptyList())
+
+    /**
+     * Homing's Tor settings: its own SOCKS port with Tor's detailed error codes switched on, and Tor's
+     * log written to a file on this phone (shown, shortened, in Diagnostics).
+     */
+    private fun writeTorrc() {
+        socksPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        logFile.parentFile?.mkdirs()
+        logFile.delete()
+        TorService.getTorrc(context).writeText(
+            "SocksPort 127.0.0.1:$socksPort ExtendedErrors\n" +
+                "Log notice file ${logFile.absolutePath}\n",
+        )
     }
 
     fun stop() {
@@ -130,6 +188,12 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     }
 
     companion object {
+        private val ONION = Regex("[a-z2-7]{56}(\\.onion)?")
+        private val IPV4 = Regex("\\b\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?\\b")
+
+        fun redact(line: String): String =
+            line.replace(ONION) { it.value.take(6) + "…" }.replace(IPV4, "[ip]").take(220)
+
         /** The port on the onion address. Both phones use the same one. */
         const val ONION_PORT = 7319
         private const val BOOTSTRAP_TIMEOUT_MS = 3 * 60_000L

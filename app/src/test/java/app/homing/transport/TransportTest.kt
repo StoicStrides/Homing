@@ -110,3 +110,15 @@ class PeerSessionTest {
         }
     }
 }
+
+class TorLogRedactionTest {
+    @Test
+    fun shortensOnionAddressesAndRemovesIps() {
+        val line = "Dec 20 21:30 [notice] Closing stream for 'duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion': " +
+            "hidden service is unavailable; relay 185.220.101.4:9001"
+        val out = TorLink.redact(line)
+        assertTrue(out.contains("duckdu…"))
+        assertTrue(!out.contains("duckduckgogg42xjoc72"))
+        assertTrue(out.contains("[ip]") && !out.contains("185.220"))
+    }
+}

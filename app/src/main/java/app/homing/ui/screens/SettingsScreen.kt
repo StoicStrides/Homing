@@ -299,7 +299,10 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
     val link by app.homing.location.LocationService.link.collectAsStateWithLifecycle()
     val torDetail by app.homing.location.LocationService.torDetail.collectAsStateWithLifecycle()
     val addresses by app.homing.location.LocationService.addresses.collectAsStateWithLifecycle()
-    val connection = connectionText(link, torDetail, addresses)
+    val selfTest by app.homing.location.LocationService.selfTest.collectAsStateWithLifecycle()
+    var refresh by remember { mutableStateOf(0) }
+    val torLog = remember(open, refresh, selfTest, link) { app.homing.location.LocationService.torLog() }
+    val connection = connectionText(link, torDetail, addresses, selfTest, torLog)
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
@@ -326,14 +329,20 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
                     clipboard.setText(AnnotatedString(summary.asText() + "\n\n" + connection))
                     copied = true
                 })
-                QuietButton("Reconnect now", { app.homing.location.LocationService.kickLink() })
+                QuietButton("Test connection", { app.homing.location.LocationService.checkConnection(); refresh++ })
             }
         }
     }
 }
 
 /** The connection to the partner's phone, for diagnostics. No locations; onion addresses shortened. */
-private fun connectionText(link: app.homing.transport.LinkStatus, torDetail: String, addresses: Pair<String, String>?): String {
+private fun connectionText(
+    link: app.homing.transport.LinkStatus,
+    torDetail: String,
+    addresses: Pair<String, String>?,
+    selfTest: String,
+    torLog: List<String>,
+): String {
     val now = System.currentTimeMillis()
     fun ago(t: Long?) = t?.let { "${((now - it) / 60_000).coerceAtLeast(0)} min ago" } ?: "never"
     return buildString {
@@ -346,5 +355,13 @@ private fun connectionText(link: app.homing.transport.LinkStatus, torDetail: Str
             addresses?.let { (mine, partner) -> "Onion: mine ${mine}…, partner's ${partner}… (should be the other way round on their phone)" }
                 ?: "Onion: not set up",
         )
+        appendLine()
+        append("Self-test (own onion through Tor): $selfTest")
+        if (torLog.isNotEmpty()) {
+            appendLine()
+            appendLine()
+            appendLine("Tor log (latest):")
+            append(torLog.joinToString("\n"))
+        }
     }
 }

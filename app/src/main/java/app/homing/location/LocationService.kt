@@ -370,9 +370,13 @@ class LocationService : Service() {
         linkJob = scope.launch {
             launch { tor.state.collect { _torState.value = it } }
             launch { tor.detail.collect { _torDetail.value = it } }
+            launch { tor.selfTest.collect { _selfTest.value = it } }
             launch { peer.status.collect { _link.value = it } }
             while (!tor.start()) delay(60_000)
             peer.start()
+            // Give the new onion service a few minutes to publish, then check it can be reached.
+            delay(3 * 60_000L)
+            tor.runSelfTest()
         }
     }
 
@@ -446,6 +450,19 @@ class LocationService : Service() {
 
         private val _torState = MutableStateFlow(TorLink.State.OFF)
         val torState: StateFlow<TorLink.State> = _torState.asStateFlow()
+
+        private val _selfTest = MutableStateFlow("not run yet")
+        val selfTest: StateFlow<String> = _selfTest.asStateFlow()
+
+        /** Runs the onion self-test now, and tries the partner again. */
+        fun checkConnection() {
+            val service = instance ?: return
+            service.peerLink?.kick()
+            service.torLink?.let { tor -> service.scope.launch { tor.runSelfTest() } }
+        }
+
+        /** Tor's recent log lines, redacted, for diagnostics. */
+        fun torLog(): List<String> = instance?.torLink?.recentLog() ?: emptyList()
 
         private val _torDetail = MutableStateFlow("Off")
         val torDetail: StateFlow<String> = _torDetail.asStateFlow()
