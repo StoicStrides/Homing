@@ -9,7 +9,7 @@ class HomingApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
-        app.homing.map.MapNetwork.block()
+        app.homing.map.MapNetwork.block(this)
     }
 }
 
