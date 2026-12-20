@@ -86,6 +86,9 @@ dependencies {
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
     implementation(libs.androidx.biometric)
+    // Biometric 1.1.0 pulls in fragment 1.2.5, which rejects the request codes newer AndroidX uses for
+    // permission and activity-result requests (it crashed the QR scanner). Require a current version.
+    implementation(libs.androidx.fragment)
 
     testImplementation(libs.junit)
 }
