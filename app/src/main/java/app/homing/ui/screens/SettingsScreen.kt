@@ -61,6 +61,7 @@ fun SettingsScreen(
     diagnostics: DiagnosticsSummary?,
     status: SharingStatus,
     onLoadDiagnostics: () -> Unit,
+    safetyCard: @Composable () -> Unit = {},
 ) {
     var duressMode by remember { mutableStateOf<DuressMode?>(null) }
     var confirmUnpair by remember { mutableStateOf(false) }
@@ -142,6 +143,8 @@ fun SettingsScreen(
                 )
             }
         }
+
+        safetyCard()
 
         DiagnosticsCard(diagnostics, status, onLoadDiagnostics)
 

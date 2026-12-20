@@ -119,6 +119,7 @@ fun HomeScreen(
                 diagnostics = settingsExtras.diagnostics,
                 status = settingsExtras.status,
                 onLoadDiagnostics = settingsExtras.onLoadDiagnostics,
+                safetyCard = settingsExtras.safetyCard,
             )
             return@AnimatedContent
         }
@@ -249,4 +250,5 @@ data class SettingsExtras(
     val diagnostics: app.homing.location.DiagnosticsSummary?,
     val status: app.homing.location.SharingStatus,
     val onLoadDiagnostics: () -> Unit,
+    val safetyCard: @Composable () -> Unit = {},
 )

@@ -120,15 +120,42 @@ interface HomingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSharingState(state: SharingStateEntity)
+
+    @Query("SELECT * FROM safety_state WHERE id = 0")
+    suspend fun safetyState(): SafetyStateEntity?
+
+    @Query("SELECT * FROM safety_state WHERE id = 0")
+    fun safetyStateFlow(): Flow<SafetyStateEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSafetyState(state: SafetyStateEntity)
+
+    @Query("SELECT * FROM sms_keys WHERE id = 0")
+    suspend fun smsKeys(): SmsKeysEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSmsKeys(keys: SmsKeysEntity)
+
+    @Query("DELETE FROM sms_keys")
+    suspend fun clearSmsKeys()
+
+    @Query("SELECT COUNT(*) FROM events WHERE type = :type AND createdAt = :createdAt")
+    suspend fun countEvents(type: String, createdAt: Long): Int
+
+    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun latestEventOfTypes(types: List<String>): EventEntity?
+
+    @Query("SELECT * FROM location_points WHERE owner = :owner ORDER BY time DESC LIMIT 1")
+    suspend fun latestPoint(owner: String): LocationPointEntity?
 }
 
 @Database(
     entities = [
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
-        OutboxEntity::class, ReceivedIdEntity::class,
+        OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -193,6 +220,19 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 7 adds SOS and alert state, and the emergency-text key ratchet. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(SAFETY_STATE_SQL)
+                db.execSQL(SMS_KEYS_SQL)
+            }
+        }
+
+        private const val SAFETY_STATE_SQL =
+            "CREATE TABLE IF NOT EXISTS `safety_state` (`id` INTEGER NOT NULL, `sosActive` INTEGER NOT NULL, `sosSilent` INTEGER NOT NULL, `sosStartedAt` INTEGER NOT NULL, `sosOutboxId` INTEGER NOT NULL, `sosDeliveredAt` INTEGER NOT NULL, `sosDeliveredVia` TEXT NOT NULL, `lastSosTextAt` INTEGER NOT NULL, `textsEnabled` INTEGER NOT NULL, `hiddenTexts` INTEGER NOT NULL, `lastTextResult` TEXT NOT NULL, `lastTextAt` INTEGER NOT NULL, `testTextSentAt` INTEGER NOT NULL, `testTextConfirmedAt` INTEGER NOT NULL, `lostContactMinutes` INTEGER NOT NULL, `partnerLastHeardAt` INTEGER NOT NULL, `lostContactAlertedAt` INTEGER NOT NULL, `partnerSosActive` INTEGER NOT NULL, `partnerSosStartedAt` INTEGER NOT NULL, `partnerSosDuress` INTEGER NOT NULL, `lastGaspAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+        private const val SMS_KEYS_SQL =
+            "CREATE TABLE IF NOT EXISTS `sms_keys` (`id` INTEGER NOT NULL, `sendCounter` INTEGER NOT NULL, `sendKey` BLOB NOT NULL, `receiveCounter` INTEGER NOT NULL, `receiveKey` BLOB NOT NULL, PRIMARY KEY(`id`))"
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -204,7 +244,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }

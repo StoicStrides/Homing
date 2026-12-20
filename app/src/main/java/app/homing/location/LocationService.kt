@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
@@ -44,6 +46,13 @@ import kotlinx.coroutines.flow.map
 import app.homing.data.LocationPointEntity
 import app.homing.data.SharingStateEntity
 import app.homing.ui.MainActivity
+import app.homing.ui.SosActivity
+import app.homing.data.SafetyStore
+import app.homing.safety.LastGasp
+import app.homing.safety.LostContact
+import app.homing.safety.PartnerAlerts
+import app.homing.safety.SosController
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +78,7 @@ data class SharingStatus(
 /**
  * Records this phone's location in the background, using the phone's own GPS only
  * (never Google's location service, which can send nearby Wi-Fi and cell data to Google).
- * Fixes are stored in the encrypted database. Nothing is sent anywhere in this version.
+ * Fixes are stored in the encrypted database and sent only to the partner's phone, end-to-end encrypted.
  */
 class LocationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -95,6 +104,39 @@ class LocationService : Service() {
     private var peerLink: PeerLink? = null
     private var linkJob: Job? = null
     @Volatile private var partnerReady = false
+
+    // SOS (milestone 4): GPS every 10 seconds, shared straight away, even while sharing is paused.
+    @Volatile private var sosMode = false
+    @Volatile private var sosVisible = false
+    private var lastHeardSaved = 0L
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SHUTDOWN -> {
+                    val pending = goAsync()
+                    scope.launch {
+                        try {
+                            withTimeoutOrNull(4_000) { LastGasp.send(context) }
+                        } finally {
+                            pending.finish()
+                        }
+                    }
+                }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    val percent = level * 100 / scale
+                    if (percent !in 1..LastGasp.BATTERY_PERCENT) return
+                    val charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        if (LastGasp.shouldSendForBattery(percent, charging, SafetyStore.get(context).lastGaspAt, now)) LastGasp.send(context)
+                    }
+                }
+            }
+        }
+    }
 
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
@@ -130,6 +172,43 @@ class LocationService : Service() {
                 .distinctUntilChanged()
                 .collect { restartLink() }
         }
+        scope.launch {
+            SafetyStore.flow(this@LocationService)
+                .map { it.sosActive to (it.sosActive && !it.sosSilent) }
+                .distinctUntilChanged()
+                .collect { (active, visible) ->
+                    sosMode = active
+                    sosVisible = visible
+                    ContextCompat.getMainExecutor(this@LocationService).execute { if (_status.value.running) applyPaused(_status.value.paused) }
+                }
+        }
+        // Every 30 seconds: SOS text updates when the internet link isn't getting through, and lost-contact checks.
+        scope.launch {
+            while (true) {
+                delay(30_000)
+                runCatching { safetyTick() }
+            }
+        }
+        ContextCompat.registerReceiver(
+            this, powerReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SHUTDOWN)
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private suspend fun safetyTick() {
+        val now = System.currentTimeMillis()
+        val safety = SafetyStore.get(this)
+        if (safety.sosActive && now - safety.lastSosTextAt >= SosController.TEXT_INTERVAL_MS) {
+            val link = _link.value
+            val linkWorking = link.state == LinkStatus.State.CONNECTED &&
+                link.lastContact?.let { now - it < SosController.TEXT_INTERVAL_MS } == true
+            if (!linkWorking) SosController.textUpdate(this)
+        }
+        LostContact.check(this, thisPhoneOffline = _torState.value != TorLink.State.READY, now = now)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -175,7 +254,7 @@ class LocationService : Service() {
     private fun applyPaused(paused: Boolean) {
         _status.value = _status.value.copy(running = true, paused = paused, mode = policy.mode)
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(paused))
-        if (paused) stopUpdates() else restartUpdates()
+        if (paused && !sosMode) stopUpdates() else restartUpdates()
     }
 
     @SuppressLint("MissingPermission")
@@ -195,7 +274,7 @@ class LocationService : Service() {
         )
         listening = true
         if (gpsAvailable) {
-            requestGps(policy.intervalMs())
+            requestGps(currentInterval())
             locationManager.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
         }
         if (policy.mode != MotionMode.MOVING) {
@@ -203,6 +282,8 @@ class LocationService : Service() {
         }
         _status.value = _status.value.copy(mode = policy.mode)
     }
+
+    private fun currentInterval() = if (sosMode) SOS_INTERVAL_MS else policy.intervalMs()
 
     @SuppressLint("MissingPermission")
     private fun requestGps(intervalMs: Long) {
@@ -245,6 +326,11 @@ class LocationService : Service() {
      */
     private fun onGpsFix(location: Location) {
         val fix = toFix(location)
+        if (sosMode) {
+            // During an SOS every reading goes straight out; there's no time to wait for a better one.
+            accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix))
+            return
+        }
         if (!refining) {
             if (fix.accuracyM <= GOOD_ACCURACY_M) accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix)) else startRefining(fix)
             return
@@ -268,7 +354,7 @@ class LocationService : Service() {
         refining = false
         val best = bestInWindow
         bestInWindow = null
-        if (gpsAvailable && listening) requestGps(policy.intervalMs())
+        if (gpsAvailable && listening) requestGps(currentInterval())
         if (wakeLock.isHeld) wakeLock.release()
         if (keepBest && best != null) accept(best, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(best))
     }
@@ -361,7 +447,7 @@ class LocationService : Service() {
             myPublic = identity.x25519Public,
             partnerPublic = partner.x25519Public,
             connector = { tor.connect(partner.onionAddress) },
-            store = DbPeerStore(this, dao, partner.displayName),
+            store = DbPeerStore(this, dao),
             via = "Tor",
         )
         torLink = tor
@@ -371,7 +457,16 @@ class LocationService : Service() {
             launch { tor.state.collect { _torState.value = it } }
             launch { tor.detail.collect { _torDetail.value = it } }
             launch { tor.selfTest.collect { _selfTest.value = it } }
-            launch { peer.status.collect { _link.value = it } }
+            launch {
+                peer.status.collect { status ->
+                    _link.value = status
+                    val heard = status.lastContact ?: return@collect
+                    if (heard - lastHeardSaved >= 60_000) {
+                        lastHeardSaved = heard
+                        PartnerAlerts.heard(this@LocationService, heard)
+                    }
+                }
+            }
             while (!tor.start()) delay(60_000)
             peer.start()
             // Give the new onion service a few minutes to publish, then check it can be reached.
@@ -394,6 +489,22 @@ class LocationService : Service() {
         getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
 
     private fun notification(paused: Boolean): Notification {
+        if (sosVisible) {
+            val sos = PendingIntent.getActivity(
+                this, 2, Intent(this, SosActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_homing)
+                .setContentTitle("SOS active")
+                .setContentText("Sending your location every 10 seconds. Tap to see if it's been received.")
+                .setColor(0xFFFF4D4F.toInt())
+                .setColorized(true)
+                .setOngoing(true)
+                .setSilent(true)
+                .setContentIntent(sos)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .build()
+        }
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -417,6 +528,7 @@ class LocationService : Service() {
 
     override fun onDestroy() {
         instance = null
+        runCatching { unregisterReceiver(powerReceiver) }
         linkJob?.cancel()
         peerLink?.stop()
         torLink?.stop()
@@ -440,6 +552,7 @@ class LocationService : Service() {
         /** A fix this accurate is kept straight away; anything rougher gets a short refining window. */
         const val GOOD_ACCURACY_M = 15f
         const val REFINE_WINDOW_MS = 30_000L
+        const val SOS_INTERVAL_MS = 10_000L
 
         private val _status = MutableStateFlow(SharingStatus())
         val status: StateFlow<SharingStatus> = _status.asStateFlow()

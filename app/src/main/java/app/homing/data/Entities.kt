@@ -122,3 +122,51 @@ class ReceivedIdEntity(
     @PrimaryKey val remoteId: Long,
     val receivedAt: Long,
 )
+
+/**
+ * SOS, emergency texts and partner alerts. Exactly one row (id = 0). Changed only through [SafetyStore],
+ * which reads and writes it as one step so different parts of the app can't overwrite each other.
+ */
+@Entity(tableName = "safety_state")
+data class SafetyStateEntity(
+    @PrimaryKey val id: Int = 0,
+    // This phone's SOS.
+    val sosActive: Boolean = false,
+    /** Started by the duress PIN: nothing on this phone shows it. */
+    val sosSilent: Boolean = false,
+    val sosStartedAt: Long = 0,
+    /** The outbox row carrying the SOS start, so its acknowledgement can be spotted. */
+    val sosOutboxId: Long = 0,
+    /** When the partner's phone confirmed it received the SOS, and how ("internet" or "text"). */
+    val sosDeliveredAt: Long = 0,
+    val sosDeliveredVia: String = "",
+    val lastSosTextAt: Long = 0,
+    // Emergency texts.
+    val textsEnabled: Boolean = true,
+    /** Hidden texts go to Homing directly and don't show in either messages app; plain texts are the fallback. */
+    val hiddenTexts: Boolean = true,
+    val lastTextResult: String = "",
+    val lastTextAt: Long = 0,
+    val testTextSentAt: Long = 0,
+    val testTextConfirmedAt: Long = 0,
+    // Partner alerts.
+    /** Minutes of silence before a lost-contact alert; 0 turns it off. */
+    val lostContactMinutes: Int = 30,
+    val partnerLastHeardAt: Long = 0,
+    val lostContactAlertedAt: Long = 0,
+    val partnerSosActive: Boolean = false,
+    val partnerSosStartedAt: Long = 0,
+    /** The partner's SOS came from their duress PIN, so they may not be able to talk freely. */
+    val partnerSosDuress: Boolean = false,
+    val lastGaspAt: Long = 0,
+)
+
+/** Where each direction of the emergency-text key ratchet has got to. Exactly one row (id = 0). */
+@Entity(tableName = "sms_keys")
+class SmsKeysEntity(
+    @PrimaryKey val id: Int = 0,
+    val sendCounter: Long,
+    val sendKey: ByteArray,
+    val receiveCounter: Long,
+    val receiveKey: ByteArray,
+)

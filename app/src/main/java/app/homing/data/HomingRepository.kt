@@ -22,7 +22,13 @@ class HomingRepository(
     private val dao: HomingDao,
     private val hasher: PinHasher = PinHasher(),
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Starts the silent SOS when the duress PIN is used (see SosController). */
+    private val onDuress: suspend () -> Unit = {},
 ) {
+    /** Whether the most recent unlock used the duress PIN. Only hides the "silent alert" banner; never shown. */
+    @Volatile var lastUnlockWasDuress = false
+        private set
+
     private val verifier = PinVerifier(hasher)
 
     val partner: Flow<PartnerEntity?> = dao.partnerFlow()
@@ -113,10 +119,12 @@ class HomingRepository(
         when (result) {
             PinResult.NORMAL -> {
                 dao.updateAttempts(0, 0)
+                lastUnlockWasDuress = false
                 UnlockOutcome.Unlocked
             }
             PinResult.DURESS -> {
                 dao.updateAttempts(0, 0)
+                lastUnlockWasDuress = true
                 recordDuress()
                 UnlockOutcome.Unlocked
             }
@@ -154,14 +162,43 @@ class HomingRepository(
         return VerifyOutcome.Rejected(if (wait > 0) "Too many attempts. Try again shortly." else "That PIN isn't right.")
     }
 
-    /** Records a duress unlock and queues a silent alert for the partner's phone. */
-    private suspend fun recordDuress() {
-        val now = clock()
-        dao.addEvent(EventEntity(type = EventEntity.TYPE_DURESS, createdAt = now))
-        if (dao.partner() != null) {
-            dao.addOutbox(OutboxEntity(createdAt = now, body = WireMessage.Event(0, now, EventEntity.TYPE_DURESS).encode()))
-            app.homing.location.LocationService.kickLink()
+    fun biometricUnlocked() {
+        lastUnlockWasDuress = false
+    }
+
+    /** A duress PIN was used: starts a silent SOS, which tells the partner's phone. */
+    private suspend fun recordDuress() = onDuress()
+
+    enum class SosPin { MAIN, DURESS, WRONG, LOCKED_OUT }
+
+    /**
+     * Checks the PIN entered to end an SOS. Wrong guesses count towards the lock screen's lockout.
+     * The caller makes a duress PIN look like it worked, while the SOS carries on silently.
+     */
+    suspend fun checkSosPin(pin: String): SosPin = withContext(Dispatchers.Default) {
+        val config = dao.lockConfig() ?: return@withContext SosPin.WRONG
+        if (LockoutPolicy.remainingMs(config.lockedUntil, clock()) > 0) return@withContext SosPin.LOCKED_OUT
+        val record = PinRecord(config.pinSalt, config.pinHash, config.duressSalt, config.duressHash)
+        when (verifier.check(pin, record)) {
+            PinResult.NORMAL -> {
+                dao.updateAttempts(0, 0)
+                SosPin.MAIN
+            }
+            PinResult.DURESS -> if (config.duressEnabled) {
+                dao.updateAttempts(0, 0)
+                SosPin.DURESS
+            } else {
+                wrongAttempt(config.failedAttempts)
+            }
+            else -> wrongAttempt(config.failedAttempts)
         }
+    }
+
+    private suspend fun wrongAttempt(failedBefore: Int): SosPin {
+        val failed = failedBefore + 1
+        val wait = LockoutPolicy.lockoutAfter(failed)
+        dao.updateAttempts(failed, if (wait > 0) clock() + wait else 0)
+        return if (wait > 0) SosPin.LOCKED_OUT else SosPin.WRONG
     }
 
     /** This phone's onion service keys, created the first time they're needed. */
@@ -240,6 +277,7 @@ class HomingRepository(
             // A different phone: start with a clean slate for message tracking.
             dao.clearReceived()
             dao.clearOutbox()
+            dao.clearSmsKeys()
         }
         savePartner(payload, safetyNumber)
     }
@@ -264,5 +302,6 @@ class HomingRepository(
         dao.deletePartner()
         dao.clearOutbox()
         dao.clearReceived()
+        dao.clearSmsKeys()
     }
 }

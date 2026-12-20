@@ -1,0 +1,241 @@
+package app.homing.safety
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import app.homing.R
+import app.homing.data.EventEntity
+import app.homing.data.HomingDatabase
+import app.homing.data.LocationPointEntity
+import app.homing.data.SafetyStore
+import app.homing.location.LocationService
+import app.homing.transport.SmsLink
+import app.homing.transport.SmsPayload
+import app.homing.ui.MainActivity
+
+/**
+ * What happens on this phone when the partner's phone reports a safety event, whether it arrived over
+ * the internet (Tor) or by emergency text. The same event can arrive both ways; it's acted on once.
+ */
+object PartnerAlerts {
+    const val KIND_SOS_START = "sos_start"
+    const val KIND_SOS_END = "sos_end"
+    const val KIND_DURESS = EventEntity.TYPE_DURESS
+    const val KIND_LAST_GASP = "last_gasp"
+
+    private const val CHANNEL_SOS = "partner_sos"
+    private const val CHANNEL_ALERTS = "partner_alerts"
+    private const val CHANNEL_INFO = "partner_info"
+    private const val ID_SOS = 10
+    private const val ID_LOST_CONTACT = 11
+    private const val ID_INFO = 12
+
+    /** Anything at all arrived from the partner's phone. */
+    suspend fun heard(context: Context, at: Long = System.currentTimeMillis()) {
+        SafetyStore.update(context) { if (at > it.partnerLastHeardAt) it.copy(partnerLastHeardAt = at) else it }
+    }
+
+    /** A safety or sharing event from the partner. Returns false if it was already handled. */
+    suspend fun onEvent(context: Context, kind: String, time: Long): Boolean {
+        val dao = HomingDatabase.get(context).dao()
+        val at = SafetyStore.wholeSecond(time)
+        val type = "partner_$kind"
+        if (dao.countEvents(type, at) > 0) return false
+        dao.addEvent(EventEntity(type = type, createdAt = at, sent = true))
+        val name = dao.partner()?.displayName ?: "Your partner"
+        when (kind) {
+            KIND_SOS_START, KIND_DURESS -> {
+                val duress = kind == KIND_DURESS
+                SafetyStore.update(context) {
+                    it.copy(
+                        partnerSosActive = true,
+                        partnerSosStartedAt = if (it.partnerSosActive) it.partnerSosStartedAt else at,
+                        partnerSosDuress = it.partnerSosDuress || duress,
+                    )
+                }
+                alarm(context, name, duress)
+                LocationService.kickLink()
+            }
+            KIND_SOS_END -> {
+                val wasDuress = SafetyStore.get(context).partnerSosDuress
+                SafetyStore.update(context) { it.copy(partnerSosActive = false, partnerSosDuress = false) }
+                manager(context).cancel(ID_SOS)
+                info(
+                    context, "$name ended their SOS",
+                    if (wasDuress) "Their phone earlier sent a duress alert, so check in carefully." else "They've marked themselves safe.",
+                )
+            }
+            KIND_LAST_GASP -> {
+                val battery = dao.latestPoint(LocationPointEntity.OWNER_PARTNER)?.batteryPercent
+                info(
+                    context, "$name's phone is about to go off",
+                    "Battery nearly flat or switching off" + (battery?.let { " ($it%)" } ?: "") +
+                        ". Their last position is on the map.",
+                )
+            }
+        }
+        return true
+    }
+
+    /** An emergency text from the partner, already decrypted and checked. */
+    suspend fun onText(context: Context, payload: SmsPayload) {
+        heard(context)
+        val dao = HomingDatabase.get(context).dao()
+        if (payload.hasLocation) {
+            dao.addPoint(
+                LocationPointEntity(
+                    owner = LocationPointEntity.OWNER_PARTNER, time = payload.time,
+                    latitude = payload.latitude!!, longitude = payload.longitude!!,
+                    accuracyM = payload.accuracyM.toFloat(), speedMps = null,
+                    batteryPercent = payload.batteryPercent.coerceAtLeast(0), source = SOURCE_TEXT,
+                ),
+            )
+        }
+        when (payload.kind) {
+            SmsPayload.Kind.SOS_START -> if (onEvent(context, KIND_SOS_START, payload.time)) acknowledge(context, payload.time)
+            SmsPayload.Kind.DURESS -> if (onEvent(context, KIND_DURESS, payload.time)) acknowledge(context, payload.time)
+            // An update during an SOS: if the start never arrived, this starts it.
+            SmsPayload.Kind.SOS -> if (!SafetyStore.get(context).partnerSosActive && onEvent(context, KIND_SOS_START, payload.ref)) acknowledge(context, payload.ref)
+            SmsPayload.Kind.SOS_END -> onEvent(context, KIND_SOS_END, payload.time)
+            SmsPayload.Kind.LAST_GASP -> onEvent(context, KIND_LAST_GASP, payload.time)
+            SmsPayload.Kind.TEST -> {
+                acknowledge(context, payload.time)
+                val name = dao.partner()?.displayName ?: "your partner"
+                info(context, "Test text from $name received", "Emergency texts work between your phones.")
+            }
+            SmsPayload.Kind.ACK -> {
+                val ref = payload.ref
+                val now = System.currentTimeMillis()
+                SafetyStore.update(context) {
+                    when {
+                        it.sosActive && ref == it.sosStartedAt && it.sosDeliveredAt == 0L ->
+                            it.copy(sosDeliveredAt = now, sosDeliveredVia = VIA_TEXT)
+                        ref == it.testTextSentAt -> it.copy(testTextConfirmedAt = now)
+                        else -> it
+                    }
+                }
+            }
+        }
+    }
+
+    /** The SOS start was acknowledged over the internet (its outbox row was confirmed). */
+    suspend fun onAcknowledged(context: Context, outboxIds: List<Long>) {
+        val now = System.currentTimeMillis()
+        SafetyStore.update(context) {
+            if (it.sosActive && it.sosDeliveredAt == 0L && it.sosOutboxId != 0L && it.sosOutboxId in outboxIds) {
+                it.copy(sosDeliveredAt = now, sosDeliveredVia = VIA_INTERNET)
+            } else {
+                it
+            }
+        }
+    }
+
+    private suspend fun acknowledge(context: Context, ref: Long) {
+        SmsLink.send(context, SmsPayload(SmsPayload.Kind.ACK, time = System.currentTimeMillis(), ref = ref))
+    }
+
+    /** Loud, insistent alert: the partner may need help. Repeats its sound until opened. */
+    private fun alarm(context: Context, name: String, duress: Boolean) {
+        val manager = manager(context)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_SOS, "Partner SOS", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Loud alerts when your partner sends an SOS or uses their duress PIN."
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+                )
+            },
+        )
+        val title = if (duress) "$name may need help" else "$name sent an SOS"
+        val body = if (duress) {
+            "$name unlocked Homing with their duress PIN, so they may not be able to talk freely. " +
+                "Their location now updates every 10 seconds. Don't contact them in a way that could put them at risk."
+        } else {
+            "$name held the SOS button. Their location now updates every 10 seconds. Open Homing to see where they are."
+        }
+        val builder = NotificationCompat.Builder(context, CHANNEL_SOS)
+            .setSmallIcon(R.drawable.ic_stat_homing)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setColor(0xFFFF4D4F.toInt())
+            .setContentIntent(openApp(context, 3))
+            .setAutoCancel(true)
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) builder.setFullScreenIntent(openApp(context, 4), true)
+        manager.notify(ID_SOS, builder.build().apply { flags = flags or Notification.FLAG_INSISTENT })
+    }
+
+    fun lostContact(context: Context, name: String, minutes: Long, thisPhoneOffline: Boolean) {
+        val manager = manager(context)
+        alertsChannel(manager)
+        val body = (if (thisPhoneOffline) "This phone can't reach the internet right now either. " else "") +
+            "$name's phone may be switched off, out of signal, or Homing may have been closed. Their last position is on the map."
+        manager.notify(
+            ID_LOST_CONTACT,
+            NotificationCompat.Builder(context, CHANNEL_ALERTS)
+                .setSmallIcon(R.drawable.ic_stat_homing)
+                .setContentTitle("No contact with $name for ${minutesText(minutes)}")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setColor(0xFFFF4D4F.toInt())
+                .setContentIntent(openApp(context, 5))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun clearLostContact(context: Context) = manager(context).cancel(ID_LOST_CONTACT)
+
+    private fun info(context: Context, title: String, body: String) {
+        val manager = manager(context)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_INFO, "Partner updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "SOS ended, low battery and test messages."
+            },
+        )
+        manager.notify(
+            ID_INFO,
+            NotificationCompat.Builder(context, CHANNEL_INFO)
+                .setSmallIcon(R.drawable.ic_stat_homing)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setColor(0xFFF0388F.toInt())
+                .setContentIntent(openApp(context, 6))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private fun alertsChannel(manager: NotificationManager) = manager.createNotificationChannel(
+        NotificationChannel(CHANNEL_ALERTS, "Partner safety alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "When your partner may need help."
+            enableVibration(true)
+        },
+    )
+
+    private fun minutesText(minutes: Long) = if (minutes < 120) "$minutes minutes" else "${minutes / 60} hours"
+
+    private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
+
+    private fun openApp(context: Context, code: Int) = PendingIntent.getActivity(
+        context, code, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    const val SOURCE_TEXT = "text"
+    const val VIA_INTERNET = "internet"
+    const val VIA_TEXT = "text"
+}
