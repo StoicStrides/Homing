@@ -30,6 +30,17 @@ import androidx.core.content.ContextCompat
 import app.homing.R
 import app.homing.data.DiagnosticEventEntity
 import app.homing.data.HomingDatabase
+import app.homing.data.OutboxEntity
+import app.homing.transport.DbPeerStore
+import app.homing.transport.LinkStatus
+import app.homing.transport.OnionKeys
+import app.homing.transport.PeerLink
+import app.homing.transport.TorLink
+import app.homing.transport.WireMessage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.homing.data.LocationPointEntity
 import app.homing.data.SharingStateEntity
 import app.homing.ui.MainActivity
@@ -79,6 +90,12 @@ class LocationService : Service() {
     private var bestInWindow: Fix? = null
     private val refineTimeout = Runnable { endRefining(keepBest = true) }
 
+    // Connection to the partner's phone (milestone 3).
+    private var torLink: TorLink? = null
+    private var peerLink: PeerLink? = null
+    private var linkJob: Job? = null
+    @Volatile private var partnerReady = false
+
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
             var used = 0
@@ -106,6 +123,13 @@ class LocationService : Service() {
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Homing:gpsWindow")
         wakeLock.setReferenceCounted(false)
         createChannel(this)
+        instance = this
+        scope.launch {
+            HomingDatabase.get(this@LocationService).dao().partnerFlow()
+                .map { p -> p?.let { Triple(it.onionAddress, it.x25519Public.toList(), it.displayName) } }
+                .distinctUntilChanged()
+                .collect { restartLink() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -127,6 +151,7 @@ class LocationService : Service() {
                 scope.launch {
                     savePaused(paused)
                     logEvent(if (paused) DiagnosticsSummary.EVENT_PAUSED else DiagnosticsSummary.EVENT_RESUMED)
+                    queueEvent(if (paused) EVENT_KIND_PAUSED else EVENT_KIND_RESUMED)
                 }
                 applyPaused(paused)
             }
@@ -277,15 +302,76 @@ class LocationService : Service() {
                     batteryPercent = battery, source = source,
                 ),
             )
+            if (partnerReady) {
+                dao.addOutbox(
+                    OutboxEntity(
+                        createdAt = smoothed.time,
+                        body = WireMessage.Location(
+                            0, smoothed.time, smoothed.latitude, smoothed.longitude, smoothed.accuracyM,
+                            smoothed.speedMps, battery, source,
+                        ).encode(),
+                    ),
+                )
+                peerLink?.kick()
+            }
             val now = System.currentTimeMillis()
             if (now - lastCleanup > 60 * 60_000L) {
                 lastCleanup = now
                 val days = dao.sharingState()?.historyDays ?: 30
                 dao.deletePointsBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteDiagnosticsBefore(now - 7 * 24L * 60 * 60_000L)
+                dao.deleteOutboxBefore(now - days * 24L * 60 * 60_000L)
+                dao.deleteReceivedBefore(now - days * 24L * 60 * 60_000L)
             }
         }
         if (modeChanged) restartUpdates()
+    }
+
+    /** Tells the partner's phone about something that happened here (paused, resumed, duress). */
+    private suspend fun queueEvent(kind: String) {
+        if (!partnerReady) return
+        val now = System.currentTimeMillis()
+        HomingDatabase.get(this).dao().addOutbox(OutboxEntity(createdAt = now, body = WireMessage.Event(0, now, kind).encode()))
+        peerLink?.kick()
+    }
+
+    /** (Re)connects to the partner's phone whenever the pairing changes. */
+    private suspend fun restartLink() {
+        linkJob?.cancel()
+        peerLink?.stop()
+        torLink?.stop()
+        peerLink = null
+        torLink = null
+        val dao = HomingDatabase.get(this).dao()
+        val partner = dao.partner()
+        val me = dao.identity()
+        partnerReady = partner != null && partner.status == app.homing.data.PartnerEntity.STATUS_ACTIVE
+        if (partner == null || me == null || OnionKeys.parse(partner.onionAddress) == null) {
+            _link.value = LinkStatus(LinkStatus.State.STOPPED)
+            _torState.value = TorLink.State.OFF
+            return
+        }
+        val seed = me.onionSeed ?: OnionKeys.generate().seed.also { dao.setOnionSeed(it) }
+        val identity = app.homing.crypto.Identity(me.x25519Private, me.ed25519Private)
+        lateinit var peer: PeerLink
+        val tor = TorLink(this, OnionKeys(seed)) { socket -> peer.onIncoming(socket) }
+        peer = PeerLink(
+            scope = scope,
+            myPrivate = identity.x25519Private,
+            myPublic = identity.x25519Public,
+            partnerPublic = partner.x25519Public,
+            connector = { tor.connect(partner.onionAddress) },
+            store = DbPeerStore(this, dao, partner.displayName),
+            via = "Tor",
+        )
+        torLink = tor
+        peerLink = peer
+        linkJob = scope.launch {
+            launch { tor.state.collect { _torState.value = it } }
+            launch { peer.status.collect { _link.value = it } }
+            while (!tor.start()) delay(60_000)
+            peer.start()
+        }
     }
 
     private suspend fun logEvent(kind: String) {
@@ -324,6 +410,12 @@ class LocationService : Service() {
     }
 
     override fun onDestroy() {
+        instance = null
+        linkJob?.cancel()
+        peerLink?.stop()
+        torLink?.stop()
+        _link.value = LinkStatus()
+        _torState.value = TorLink.State.OFF
         stopUpdates()
         handler.removeCallbacksAndMessages(null)
         _status.value = SharingStatus()
@@ -345,6 +437,23 @@ class LocationService : Service() {
 
         private val _status = MutableStateFlow(SharingStatus())
         val status: StateFlow<SharingStatus> = _status.asStateFlow()
+
+        private val _link = MutableStateFlow(LinkStatus())
+        /** The connection to the partner's phone. */
+        val link: StateFlow<LinkStatus> = _link.asStateFlow()
+
+        private val _torState = MutableStateFlow(TorLink.State.OFF)
+        val torState: StateFlow<TorLink.State> = _torState.asStateFlow()
+
+        const val EVENT_KIND_PAUSED = "paused"
+        const val EVENT_KIND_RESUMED = "resumed"
+
+        @Volatile private var instance: LocationService? = null
+
+        /** Something new is in the outbox (for example a duress event): send it now if possible. */
+        fun kickLink() {
+            instance?.peerLink?.kick()
+        }
 
         fun hasLocationPermission(context: Context) =
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED

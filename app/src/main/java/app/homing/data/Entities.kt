@@ -14,6 +14,8 @@ class IdentityEntity(
     val x25519Private: ByteArray,
     val ed25519Private: ByteArray,
     val createdAt: Long,
+    /** Seed for this phone's Tor onion service key. Created on first use (milestone 3). */
+    val onionSeed: ByteArray? = null,
 )
 
 /** The paired partner phone. At most one row (id = 0). */
@@ -103,4 +105,20 @@ class SharingStateEntity(
     val enabled: Boolean = false,
     val paused: Boolean = false,
     val historyDays: Int = 30,
+)
+
+/** Messages waiting to be delivered to the partner's phone. Removed when the partner confirms receipt. */
+@Entity(tableName = "outbox", indices = [Index(value = ["createdAt"])])
+class OutboxEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val createdAt: Long,
+    /** The encoded message; its id field is filled in with this row's id when sent. */
+    val body: ByteArray,
+)
+
+/** Ids of messages already received from the partner, so a resent message isn't stored twice. */
+@Entity(tableName = "received_ids")
+class ReceivedIdEntity(
+    @PrimaryKey val remoteId: Long,
+    val receivedAt: Long,
 )

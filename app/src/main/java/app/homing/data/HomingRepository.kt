@@ -2,6 +2,9 @@ package app.homing.data
 
 import app.homing.crypto.Identity
 import app.homing.crypto.SafetyNumber
+import app.homing.transport.OnionKeys
+import app.homing.transport.WireMessage
+import kotlinx.coroutines.flow.map
 import app.homing.location.DiagnosticsSummary
 import app.homing.pairing.PairingPayload
 import app.homing.security.LockoutPolicy
@@ -114,7 +117,7 @@ class HomingRepository(
             }
             PinResult.DURESS -> {
                 dao.updateAttempts(0, 0)
-                dao.addEvent(EventEntity(type = EventEntity.TYPE_DURESS, createdAt = clock()))
+                recordDuress()
                 UnlockOutcome.Unlocked
             }
             else -> {
@@ -144,13 +147,28 @@ class HomingRepository(
             dao.updateAttempts(0, 0)
             return VerifyOutcome.Ok
         }
-        if (result == PinResult.DURESS && config.duressEnabled) {
-            dao.addEvent(EventEntity(type = EventEntity.TYPE_DURESS, createdAt = clock()))
-        }
+        if (result == PinResult.DURESS && config.duressEnabled) recordDuress()
         val failed = config.failedAttempts + 1
         val wait = LockoutPolicy.lockoutAfter(failed)
         dao.updateAttempts(failed, if (wait > 0) clock() + wait else 0)
         return VerifyOutcome.Rejected(if (wait > 0) "Too many attempts. Try again shortly." else "That PIN isn't right.")
+    }
+
+    /** Records a duress unlock and queues a silent alert for the partner's phone. */
+    private suspend fun recordDuress() {
+        val now = clock()
+        dao.addEvent(EventEntity(type = EventEntity.TYPE_DURESS, createdAt = now))
+        if (dao.partner() != null) {
+            dao.addOutbox(OutboxEntity(createdAt = now, body = WireMessage.Event(0, now, EventEntity.TYPE_DURESS).encode()))
+            app.homing.location.LocationService.kickLink()
+        }
+    }
+
+    /** This phone's onion service keys, created the first time they're needed. */
+    suspend fun onionKeys(): OnionKeys {
+        val me = checkNotNull(dao.identity())
+        val seed = me.onionSeed ?: OnionKeys.generate().seed.also { dao.setOnionSeed(it) }
+        return OnionKeys(seed)
     }
 
     suspend fun duressEnabled(): Boolean = dao.lockConfig()?.duressEnabled == true
@@ -192,7 +210,7 @@ class HomingRepository(
     suspend fun myPairingCode(): String? {
         val profile = dao.identity() ?: return null
         val identity = Identity(profile.x25519Private, profile.ed25519Private)
-        return PairingPayload.forIdentity(identity, profile.displayName, profile.phoneNumber).encode(identity)
+        return PairingPayload.forIdentity(identity, profile.displayName, profile.phoneNumber, onionKeys().address).encode(identity)
     }
 
     sealed class ScanResult {
@@ -216,7 +234,25 @@ class HomingRepository(
         }
     }
 
-    suspend fun confirmPairing(payload: PairingPayload, safetyNumber: String) = dao.savePartner(
+    suspend fun confirmPairing(payload: PairingPayload, safetyNumber: String) {
+        val previous = dao.partner()
+        if (previous == null || !previous.x25519Public.contentEquals(payload.x25519Public)) {
+            // A different phone: start with a clean slate for message tracking.
+            dao.clearReceived()
+            dao.clearOutbox()
+        }
+        savePartner(payload, safetyNumber)
+    }
+
+    /** The partner's onion address is known, so the phones can connect. */
+    val partnerReachable: Flow<Boolean> = dao.partnerFlow().map { it != null && OnionKeys.parse(it.onionAddress) != null }
+
+    val partnerLatestPoint: Flow<LocationPointEntity?> = dao.latestPointFlow(LocationPointEntity.OWNER_PARTNER)
+
+    /** Whether the partner has paused sharing, from the most recent paused/resumed message. */
+    val partnerPaused: Flow<Boolean> = dao.latestEventOfTypesFlow(listOf("partner_paused", "partner_resumed")).map { it?.type == "partner_paused" }
+
+    private suspend fun savePartner(payload: PairingPayload, safetyNumber: String) = dao.savePartner(
         PartnerEntity(
             displayName = payload.displayName, phoneNumber = payload.phoneNumber,
             onionAddress = payload.onionAddress, x25519Public = payload.x25519Public,
@@ -224,5 +260,9 @@ class HomingRepository(
         ),
     )
 
-    suspend fun unpair() = dao.deletePartner()
+    suspend fun unpair() {
+        dao.deletePartner()
+        dao.clearOutbox()
+        dao.clearReceived()
+    }
 }

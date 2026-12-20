@@ -98,23 +98,31 @@ dependencies {
     implementation(libs.androidx.fragment)
     implementation(libs.maplibre.android)
     implementation(libs.tor.android)
+    // Same version MapLibre already uses; needed only to switch its web client off (map/MapNetwork.kt).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation(libs.junit)
 }
 
-// Privacy guard: until the encrypted transports arrive (milestone 3), Homing must not be able
-// to use the network at all. This fails the build if any code or library adds internet access.
-val verifyNoNetworkAccess = tasks.register("verifyNoNetworkAccess") {
-    dependsOn("processDebugMainManifest")
-    val manifest = layout.buildDirectory.file("intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
-    inputs.file(manifest)
+// Privacy guard: Homing may only ship libraries from this list. Anything else (analytics, ads,
+// crash reporting, Google Play Services, Firebase...) fails the build until it's reviewed and added here.
+val allowedLibraryGroups = listOf(
+    "androidx.", "org.jetbrains", "com.google.zxing", "org.bouncycastle", "net.zetetic", "org.maplibre.gl",
+    "info.guardianproject", "com.squareup.okhttp3", "com.squareup.okio", "com.google.guava",
+    "com.google.code.gson", "com.google.auto.value", "com.jakewharton.timber", "org.jspecify",
+)
+val verifyPrivacy = tasks.register("verifyPrivacy") {
+    val runtime = configurations.named("releaseRuntimeClasspath")
+    val groups = runtime.map { c -> c.incoming.resolutionResult.allComponents.map { it.id }
+            .filterIsInstance<org.gradle.api.artifacts.component.ModuleComponentIdentifier>().map { it.group }.toSortedSet() }
+    inputs.property("groups", groups.map { it.joinToString() })
     doLast {
-        val text = manifest.get().asFile.readText()
-        check("android.permission.INTERNET" !in text) {
-            "The app manifest requests internet access. Homing must not use the network before milestone 3."
-        }
+        val unknown = groups.get().filter { g -> g.isNotEmpty() && allowedLibraryGroups.none { g == it.trimEnd('.') || g.startsWith(it) } }
+        check(unknown.isEmpty()) { "Library not on Homing's privacy allowlist: $unknown" }
     }
 }
+// Kept as an alias so older instructions and CI keep working.
+tasks.register("verifyNoNetworkAccess") { dependsOn(verifyPrivacy) }
 tasks.matching { it.name == "testDebugUnitTest" || it.name == "assembleDebug" }.configureEach {
-    dependsOn(verifyNoNetworkAccess)
+    dependsOn(verifyPrivacy)
 }

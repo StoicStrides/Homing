@@ -110,6 +110,10 @@ class MainActivity : FragmentActivity() {
                                         val currentPartner = partner ?: return@HomeScreen
                                         val mapInfo by vm.mapInfo.collectAsStateWithLifecycle()
                                         val me by vm.myLatestPoint.collectAsStateWithLifecycle()
+                                        val partnerPoint by vm.partnerLatestPoint.collectAsStateWithLifecycle()
+                                        val partnerPaused by vm.partnerPaused.collectAsStateWithLifecycle()
+                                        val link by LocationService.link.collectAsStateWithLifecycle()
+                                        val torState by LocationService.torState.collectAsStateWithLifecycle()
                                         val sharing by vm.sharing.collectAsStateWithLifecycle()
                                         val status by LocationService.status.collectAsStateWithLifecycle()
                                         val importProgress by vm.importProgress.collectAsStateWithLifecycle()
@@ -119,6 +123,12 @@ class MainActivity : FragmentActivity() {
                                             mapFile = vm.mapFile,
                                             mapInfo = mapInfo,
                                             me = me,
+                                            partnerPoint = partnerPoint,
+                                            partnerPaused = partnerPaused,
+                                            link = link,
+                                            torState = torState,
+                                            myCode = myCode,
+                                            onScanPartner = vm::startScanning,
                                             sharing = sharing,
                                             status = status,
                                             importProgress = importProgress,

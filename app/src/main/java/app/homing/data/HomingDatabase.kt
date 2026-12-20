@@ -68,6 +68,42 @@ interface HomingDao {
     suspend fun deletePointsBefore(before: Long): Int
 
     @Insert
+    suspend fun addOutbox(item: OutboxEntity): Long
+
+    @Query("SELECT * FROM outbox ORDER BY id LIMIT :limit")
+    suspend fun pendingOutbox(limit: Int): List<OutboxEntity>
+
+    @Query("SELECT * FROM outbox WHERE id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun outboxAfter(afterId: Long, limit: Int): List<OutboxEntity>
+
+    @Query("DELETE FROM outbox WHERE id IN (:ids)")
+    suspend fun deleteOutbox(ids: List<Long>)
+
+    @Query("DELETE FROM outbox WHERE createdAt < :before")
+    suspend fun deleteOutboxBefore(before: Long)
+
+    @Query("SELECT COUNT(*) FROM outbox")
+    suspend fun outboxCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun markReceived(item: ReceivedIdEntity): Long
+
+    @Query("DELETE FROM received_ids WHERE receivedAt < :before")
+    suspend fun deleteReceivedBefore(before: Long)
+
+    @Query("UPDATE identity SET onionSeed = :seed WHERE id = 0")
+    suspend fun setOnionSeed(seed: ByteArray)
+
+    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY createdAt DESC, id DESC LIMIT 1")
+    fun latestEventOfTypesFlow(types: List<String>): Flow<EventEntity?>
+
+    @Query("DELETE FROM outbox")
+    suspend fun clearOutbox()
+
+    @Query("DELETE FROM received_ids")
+    suspend fun clearReceived()
+
+    @Insert
     suspend fun addDiagnostic(event: DiagnosticEventEntity)
 
     @Query("SELECT * FROM diagnostics WHERE time >= :since ORDER BY time")
@@ -90,8 +126,9 @@ interface HomingDao {
     entities = [
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
+        OutboxEntity::class, ReceivedIdEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -140,6 +177,22 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 6 adds the outbox for the partner's phone, received-message ids and the onion key. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `identity` ADD COLUMN `onionSeed` BLOB")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `outbox` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `body` BLOB NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_outbox_createdAt` ON `outbox` (`createdAt`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `received_ids` (`remoteId` INTEGER NOT NULL, " +
+                        "`receivedAt` INTEGER NOT NULL, PRIMARY KEY(`remoteId`))",
+                )
+            }
+        }
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -151,7 +204,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

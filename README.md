@@ -11,7 +11,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - In-person pairing by QR code, with a 30-digit safety number to compare
 - App lock with a 4–10 digit PIN, optional fingerprint or face unlock, and an optional duress PIN
 
-**Milestone 2: location and map** (this branch)
+**Milestone 2: location and map**
 - Background location from the phone's own GPS only (never Google's location service)
 - Adaptive updates: every 90 s when moving, every 15 min when still or below 15% battery;
   the motion sensor wakes it early when you start moving
@@ -20,8 +20,16 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Fully offline UK map (MapLibre + a PMTiles file you copy onto the phone), dark and pink,
   with your position as a gliding, pulsing dot
 
-Coming next: transports over Bluetooth, direct, Tor and SMS (3), safety features (4),
-places and timeline (5), Walk me home, lost phone and widget (6).
+**Milestone 3, part 1: the phones talk to each other** (this branch)
+- End-to-end encryption with the Noise KK protocol (X25519, ChaCha20-Poly1305, SHA-256),
+  checked byte-for-byte against an independent implementation
+- Tor runs inside Homing; each phone has a private onion service only its partner knows
+- Locations queue in an outbox and are delivered, and confirmed, whenever the phones can connect,
+  so nothing recorded while out of signal is lost
+- Partner's position and status on the map, pause notices, and a loud alert if they use the duress PIN
+
+Coming next: direct connection and Bluetooth (3, part 2), SMS fallback and other safety
+features (4), places and timeline (5), Walk me home, lost phone and widget (6).
 
 ## The offline map
 
@@ -67,14 +75,15 @@ Homing never sends your data to any third party: no company, no server, no analy
 no crash reporting service, and not the AI tools used to help write the code (including Claude).
 The app has no connection to Anthropic or anyone else.
 
-- **No internet access in this version.** The app doesn't request Android's internet permission (the map
-  library asks for it, and Homing removes it), so it cannot use the network at all. Every build checks this (`./gradlew verifyNoNetworkAccess`) and fails if
-  any code or library adds it.
-- **From milestone 3**, network use will be limited to end-to-end encrypted messages to your partner's
-  phone (Bluetooth, direct connection, Tor) and encrypted SMS. The build check will be tightened to match.
-- **Crash details** are kept only on the phone. If the app closes unexpectedly, it offers to let you copy
-  the error next time it opens. They contain no locations, names, keys or PINs.
-- **No Google Play Services**, Firebase or similar SDKs are used.
+- **Only your partner's phone.** Everything Homing sends goes to your partner's phone, end-to-end
+  encrypted, through the Tor network. Neither phone learns the other's IP address, and Tor relays see
+  only encrypted traffic they can't link to either of you.
+- **Checked on every build.** `./gradlew verifyPrivacy` fails if the app includes any library outside
+  a reviewed allowlist (so no analytics, ads, Google Play Services or Firebase), and `PrivacyTest` fails
+  if any code outside the transport package uses the network.
+- **The map never goes online.** Its web client is replaced with one that refuses every request, and
+  the map style contains no web addresses (also tested).
+- **Crash details** are kept only on the phone, and offered to copy if the app ever closes unexpectedly.
 
 ## Security notes
 

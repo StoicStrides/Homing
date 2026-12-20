@@ -149,7 +149,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(4.dp))
             Text(
                 "Homing never sends your data to any company or server, including the makers of the tools used to build it. " +
-                    "This version has no internet access at all. Later versions talk only to your partner's phone, end-to-end encrypted.",
+                    "It talks only to your partner's phone, end-to-end encrypted, through the Tor network, so neither phone learns " +
+                    "the other's IP address and no one in between can read or link your messages.",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
         }
