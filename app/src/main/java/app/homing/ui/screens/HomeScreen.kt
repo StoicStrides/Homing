@@ -2,6 +2,7 @@ package app.homing.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -112,8 +113,8 @@ fun HomeScreen(
             }
             when (current) {
                 "pair" -> PairingContent(myCode, onScan)
-                "scan" -> scan?.let { ScanContent(it, onConfirmPairing, onDismissScan) }
-                else -> partner?.let { PairedContent(it) }
+                "scan" -> scan?.let { ScanContent(it, myCode, onConfirmPairing, onDismissScan) }
+                else -> partner?.let { PairedContent(it, myCode) }
             }
             if (current != "scan") {
                 Spacer(Modifier.height(8.dp))
@@ -146,17 +147,7 @@ private fun CrashReportCard(report: String, onDismiss: () -> Unit) {
 private fun PairingContent(myCode: String?, onScan: () -> Unit) {
     ScreenTitle("Pair with your partner", "Hold your phones together. Each of you scans the other's code.")
     Spacer(Modifier.height(32.dp))
-    HomingCard(glow = true) {
-        val bitmap by produceState<Bitmap?>(null, myCode) {
-            value = myCode?.let { withContext(Dispatchers.Default) { qrBitmap(it, 720) } }
-        }
-        Box(
-            Modifier.size(260.dp).clip(RoundedCornerShape(20.dp)).background(Color.White).padding(14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            bitmap?.let { Image(it.asImageBitmap(), contentDescription = "Your pairing code", modifier = Modifier.fillMaxSize()) }
-        }
-    }
+    MyQrCode(myCode, 260)
     Spacer(Modifier.height(32.dp))
     GradientButton("Scan partner's code", onScan, Modifier.fillMaxWidth())
     Spacer(Modifier.height(12.dp))
@@ -166,8 +157,29 @@ private fun PairingContent(myCode: String?, onScan: () -> Unit) {
     )
 }
 
+/** This phone's pairing QR code on a white card, so the partner can scan it. */
 @Composable
-private fun ScanContent(scan: ScanResult, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun MyQrCode(myCode: String?, sizeDp: Int) {
+    HomingCard(glow = true) {
+        val bitmap by produceState<Bitmap?>(null, myCode) {
+            value = myCode?.let { withContext(Dispatchers.Default) { qrBitmap(it, 720) } }
+        }
+        Box(
+            Modifier.size(sizeDp.dp).clip(RoundedCornerShape(20.dp)).background(Color.White).padding(14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            bitmap?.let { Image(it.asImageBitmap(), contentDescription = "Your pairing code", modifier = Modifier.fillMaxSize()) }
+        }
+    }
+}
+
+@Composable
+private fun StepLabel(number: Int, text: String) {
+    Text("$number  ·  $text", style = MaterialTheme.typography.titleMedium, color = HomingColors.Blush, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun ScanContent(scan: ScanResult, myCode: String?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     when (scan) {
         is ScanResult.Rejected -> {
             ScreenTitle("Couldn't pair", scan.reason)
@@ -175,8 +187,15 @@ private fun ScanContent(scan: ScanResult, onConfirm: () -> Unit, onDismiss: () -
             GradientButton("Try again", onDismiss, Modifier.fillMaxWidth())
         }
         is ScanResult.Ready -> {
-            ScreenTitle("Compare safety numbers", "Check that ${scan.payload.displayName}'s phone shows exactly the same number.")
+            val name = scan.payload.displayName
+            ScreenTitle("Almost paired", "You've scanned $name's code.")
             Spacer(Modifier.height(28.dp))
+            StepLabel(1, "If $name hasn't yet, let them scan yours")
+            Spacer(Modifier.height(16.dp))
+            MyQrCode(myCode, 220)
+            Spacer(Modifier.height(32.dp))
+            StepLabel(2, "Check both phones show this number")
+            Spacer(Modifier.height(16.dp))
             HomingCard(glow = true, modifier = Modifier.fillMaxWidth()) {
                 SafetyNumberGrid(scan.safetyNumber)
             }
@@ -201,16 +220,35 @@ internal fun SafetyNumberGrid(number: String) {
 }
 
 @Composable
-private fun PairedContent(partner: PartnerEntity) {
+private fun PairedContent(partner: PartnerEntity, myCode: String?) {
+    var showCode by remember { mutableStateOf(false) }
     Image(painterResource(R.drawable.homing_mark), contentDescription = null, modifier = Modifier.size(96.dp))
     Spacer(Modifier.height(24.dp))
     ScreenTitle("Paired with ${partner.displayName}", "Location sharing arrives in the next update.")
     Spacer(Modifier.height(32.dp))
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Safety number", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "${partner.displayName}'s phone should show exactly the same number.",
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+        )
         Spacer(Modifier.height(16.dp))
         SafetyNumberGrid(partner.safetyNumber)
     }
+    Spacer(Modifier.height(16.dp))
+    AnimatedVisibility(showCode) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Let ${partner.displayName} scan this to finish pairing on their phone.",
+                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            MyQrCode(myCode, 240)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+    QuietButton(if (showCode) "Hide my code" else "Show my code", { showCode = !showCode }, color = HomingColors.Blush)
 }
 
 private fun qrBitmap(text: String, size: Int): Bitmap {
