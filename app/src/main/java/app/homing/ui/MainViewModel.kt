@@ -299,6 +299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun enterHome() {
         val app = getApplication<Application>()
+        LocationService.kickLink()
         if (repo.sharingEnabled() && LocationService.hasLocationPermission(app) && !LocationService.status.value.running) {
             LocationService.start(app)
         }

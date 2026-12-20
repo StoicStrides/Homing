@@ -31,6 +31,10 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     private val _state = MutableStateFlow(State.OFF)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private val _detail = MutableStateFlow("Off")
+    /** A short description of what Tor is doing, for diagnostics. */
+    val detail: StateFlow<String> = _detail.asStateFlow()
+
     private var tor: TorService? = null
     private var connection: ServiceConnection? = null
     private var server: ServerSocket? = null
@@ -40,16 +44,22 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
     suspend fun start(): Boolean {
         if (_state.value == State.READY) return true
         _state.value = State.STARTING
-        val service = bind() ?: return fail()
+        _detail.value = "Starting Tor"
+        val service = bind() ?: return fail("Couldn't start Tor's service")
         val control = withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
             while (true) {
                 val c = service.torControlConnection
                 val progress = c?.let { runCatching { it.getInfo("status/bootstrap-phase") }.getOrNull() }
+                if (progress != null) {
+                    val pct = Regex("PROGRESS=(\\d+)").find(progress)?.groupValues?.get(1)
+                    val summary = Regex("SUMMARY=\"([^\"]*)\"").find(progress)?.groupValues?.get(1)
+                    _detail.value = "Tor connecting: ${pct ?: "?"}%" + (summary?.let { " ($it)" } ?: "")
+                }
                 if (progress != null && progress.contains("PROGRESS=100")) return@withTimeoutOrNull c
                 delay(1_000)
             }
             @Suppress("UNREACHABLE_CODE") null
-        } ?: return fail()
+        } ?: return fail("Tor didn't finish connecting within 3 minutes")
 
         val listener = ServerSocket(0, 10, InetAddress.getLoopbackAddress())
         server = listener
@@ -61,17 +71,22 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         }
         val result = runCatching {
             control.addOnion(keys.torKeyBlob(), mapOf(ONION_PORT to "127.0.0.1:${listener.localPort}"))
-        }.getOrNull() ?: return fail()
-        serviceId = result["onionAddress"]
+        }.getOrElse { return fail("Couldn't publish the onion service: ${PeerLink.describe(it)}") }
+        serviceId = result["onionAddress"] ?: result["ServiceID"]
+        val socks = service.socksPort
+        _detail.value = "Tor ready · onion service ${serviceId?.take(6) ?: "?"}… · SOCKS port $socks"
         _state.value = State.READY
         return true
     }
 
-    /** Opens a connection to the partner's onion service through Tor, or returns null if it can't. */
-    fun connect(onionAddress: String): Socket? {
-        val service = tor ?: return null
-        if (_state.value != State.READY || OnionKeys.parse(onionAddress) == null) return null
-        return runCatching { Socks5.connect("127.0.0.1", service.socksPort, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS) }.getOrNull()
+    /** Opens a connection to the partner's onion service through Tor. Throws with the reason if it can't. */
+    fun connect(onionAddress: String): Socket {
+        val service = tor ?: throw java.io.IOException("Tor isn't running")
+        if (_state.value != State.READY) throw java.io.IOException("Tor isn't ready (${_state.value})")
+        if (OnionKeys.parse(onionAddress) == null) throw java.io.IOException("Partner's onion address is invalid")
+        val port = service.socksPort
+        if (port <= 0) throw java.io.IOException("Tor's SOCKS port isn't known ($port)")
+        return Socks5.connect("127.0.0.1", port, onionAddress, ONION_PORT, CONNECT_TIMEOUT_MS)
     }
 
     fun stop() {
@@ -83,11 +98,13 @@ class TorLink(private val context: Context, private val keys: OnionKeys, private
         connection = null
         tor = null
         _state.value = State.OFF
+        _detail.value = "Off"
     }
 
-    private fun fail(): Boolean {
+    private fun fail(reason: String): Boolean {
         stop()
         _state.value = State.FAILED
+        _detail.value = reason
         return false
     }
 

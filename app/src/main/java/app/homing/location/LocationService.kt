@@ -366,8 +366,10 @@ class LocationService : Service() {
         )
         torLink = tor
         peerLink = peer
+        _addresses.value = OnionKeys(seed).address.take(6) to partner.onionAddress.take(6)
         linkJob = scope.launch {
             launch { tor.state.collect { _torState.value = it } }
+            launch { tor.detail.collect { _torDetail.value = it } }
             launch { peer.status.collect { _link.value = it } }
             while (!tor.start()) delay(60_000)
             peer.start()
@@ -444,6 +446,13 @@ class LocationService : Service() {
 
         private val _torState = MutableStateFlow(TorLink.State.OFF)
         val torState: StateFlow<TorLink.State> = _torState.asStateFlow()
+
+        private val _torDetail = MutableStateFlow("Off")
+        val torDetail: StateFlow<String> = _torDetail.asStateFlow()
+
+        /** First characters of this phone's onion address and the partner's, to compare across the two phones. */
+        private val _addresses = MutableStateFlow<Pair<String, String>?>(null)
+        val addresses: StateFlow<Pair<String, String>?> = _addresses.asStateFlow()
 
         const val EVENT_KIND_PAUSED = "paused"
         const val EVENT_KIND_RESUMED = "resumed"

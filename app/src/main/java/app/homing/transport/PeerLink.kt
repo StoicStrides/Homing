@@ -37,6 +37,12 @@ data class LinkStatus(
     /** When anything was last heard from the partner's phone. */
     val lastContact: Long? = null,
     val via: String? = null,
+    /** For diagnostics: outgoing attempts, the last thing that went wrong, incoming connections, failed handshakes. */
+    val attempts: Int = 0,
+    val lastAttemptAt: Long? = null,
+    val lastError: String? = null,
+    val incoming: Int = 0,
+    val handshakeFailures: Int = 0,
 ) {
     enum class State { STOPPED, CONNECTING, WAITING, CONNECTED }
 }
@@ -97,6 +103,7 @@ class PeerLink(
 
     /** A connection arrived from the partner (through the local onion service or another route). */
     fun onIncoming(socket: Socket) {
+        _status.value = _status.value.copy(incoming = _status.value.incoming + 1)
         scope.launch(Dispatchers.IO) { runSession(socket, initiatedByMe = false) }
     }
 
@@ -107,8 +114,17 @@ class PeerLink(
                 withTimeoutOrNull(KEEPALIVE_MS) { wake.receive() }
                 continue
             }
-            _status.value = _status.value.copy(state = LinkStatus.State.CONNECTING)
-            val socket = runCatching { connector() }.getOrNull()
+            _status.value = _status.value.copy(
+                state = LinkStatus.State.CONNECTING,
+                attempts = _status.value.attempts + 1,
+                lastAttemptAt = clock(),
+            )
+            val socket = try {
+                connector()
+            } catch (e: Exception) {
+                _status.value = _status.value.copy(lastError = "Connect: ${describe(e)}")
+                null
+            }
             if (socket != null) {
                 backoffMs = INITIAL_BACKOFF_MS
                 runSession(socket, initiatedByMe = true)
@@ -131,6 +147,10 @@ class PeerLink(
             Active(socket, session, if (initiatedByMe) myPublic else partnerPublic)
         } catch (e: Exception) {
             runCatching { socket.close() }
+            _status.value = _status.value.copy(
+                handshakeFailures = _status.value.handshakeFailures + 1,
+                lastError = (if (initiatedByMe) "Handshake out: " else "Handshake in: ") + describe(e),
+            )
             return
         }
 
@@ -156,6 +176,7 @@ class PeerLink(
             receiveLoop(active)
         } catch (e: Exception) {
             // Connection dropped, timed out, or a message failed to decrypt: start again with a fresh session.
+            _status.value = _status.value.copy(lastError = "Session ended: ${describe(e)}")
         } finally {
             sender.cancel()
             active.close()
@@ -216,8 +237,10 @@ class PeerLink(
         const val READ_TIMEOUT_MS = 180_000
         const val KEEPALIVE_MS = 60_000L
         const val INITIAL_BACKOFF_MS = 15_000L
-        const val MAX_BACKOFF_MS = 5 * 60_000L
+        const val MAX_BACKOFF_MS = 2 * 60_000L
         private const val BATCH = 50
+
+        fun describe(e: Throwable): String = (e::class.simpleName ?: "Error") + (e.message?.let { ": ${it.take(120)}" } ?: "")
 
         /** Puts the outbox row id into an encoded message, so the partner can acknowledge it. */
         fun withId(body: ByteArray, id: Long): WireMessage = when (val m = WireMessage.decode(body)) {

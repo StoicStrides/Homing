@@ -93,6 +93,10 @@ fun HomingMap(
             // The map data credit is shown in Settings instead of a button on the map.
             m.uiSettings.isAttributionEnabled = false
             m.uiSettings.isCompassEnabled = true
+            // Top right, below the status bar: it only appears when the map is rotated, and tapping it points north again.
+            val density = context.resources.displayMetrics.density
+            m.uiSettings.compassGravity = android.view.Gravity.TOP or android.view.Gravity.END
+            m.uiSettings.setCompassMargins(0, (76 * density).toInt(), (20 * density).toInt(), 0)
             m.uiSettings.isRotateGesturesEnabled = true
             m.setMinZoomPreference(4.0)
             m.setMaxZoomPreference(18.5)

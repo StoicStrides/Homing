@@ -33,7 +33,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,16 +109,19 @@ fun MapScreen(
             AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
 
-        // Top bar: settings and recentre.
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            RoundButton("⚙", "Settings", onOpenSettings)
-            if (mapInfo != null) RoundButton("◎", "Centre on me") { recenter++ }
+        // Settings, top left. The map's compass (shown only when the map is rotated) sits top right.
+        Box(Modifier.statusBarsPadding().padding(16.dp)) {
+            RoundButton("Settings", onOpenSettings) {
+                Icon(Icons.Outlined.Settings, contentDescription = null, tint = HomingColors.Text, modifier = Modifier.size(22.dp))
+            }
         }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)) {
+            if (mapInfo != null) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.CenterEnd) {
+                    RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
+                }
+            }
             val context = LocalContext.current
             when {
                 sharing?.enabled != true || !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context)) ->
@@ -124,8 +133,25 @@ fun MapScreen(
     }
 }
 
+/** A location crosshair: a ring with four ticks and a centre dot. */
 @Composable
-private fun RoundButton(symbol: String, label: String, onClick: () -> Unit) {
+private fun CrosshairIcon() {
+    Canvas(Modifier.size(22.dp)) {
+        val c = center
+        val r = size.minDimension * 0.30f
+        val stroke = size.minDimension * 0.09f
+        drawCircle(HomingColors.Text, radius = r, center = c, style = Stroke(stroke))
+        drawCircle(HomingColors.Pink, radius = r * 0.38f, center = c)
+        val tick = size.minDimension * 0.5f
+        drawLine(HomingColors.Text, Offset(c.x, c.y - tick), Offset(c.x, c.y - r), stroke)
+        drawLine(HomingColors.Text, Offset(c.x, c.y + r), Offset(c.x, c.y + tick), stroke)
+        drawLine(HomingColors.Text, Offset(c.x - tick, c.y), Offset(c.x - r, c.y), stroke)
+        drawLine(HomingColors.Text, Offset(c.x + r, c.y), Offset(c.x + tick, c.y), stroke)
+    }
+}
+
+@Composable
+private fun RoundButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
     Box(
         Modifier
             .size(48.dp)
@@ -136,7 +162,7 @@ private fun RoundButton(symbol: String, label: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Text(symbol, fontSize = 20.sp, color = HomingColors.Text) }
+    ) { icon() }
 }
 
 /** One more scan after updating, so each phone learns the other's private onion address. */

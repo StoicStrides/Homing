@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.homing.security.PinRules
 import app.homing.ui.HomingCard
 import app.homing.ui.PinPad
@@ -295,6 +296,10 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(open) { if (open) onLoad() }
+    val link by app.homing.location.LocationService.link.collectAsStateWithLifecycle()
+    val torDetail by app.homing.location.LocationService.torDetail.collectAsStateWithLifecycle()
+    val addresses by app.homing.location.LocationService.addresses.collectAsStateWithLifecycle()
+    val connection = connectionText(link, torDetail, addresses)
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
@@ -310,7 +315,7 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
                 !status.gpsEnabled -> "Location is off in phone settings"
                 else -> "GPS now: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked"
             }
-            val text = (summary?.asText() ?: "Loading…") + "\n" + gps
+            val text = (summary?.asText() ?: "Loading…") + "\n" + gps + "\n\n" + connection
             Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
         }
@@ -318,10 +323,28 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
             QuietButton(if (open) "Refresh" else "Show", { if (open) onLoad() else open = true; copied = false }, color = HomingColors.Blush)
             if (open && summary != null) {
                 QuietButton(if (copied) "Copied" else "Copy", {
-                    clipboard.setText(AnnotatedString(summary.asText()))
+                    clipboard.setText(AnnotatedString(summary.asText() + "\n\n" + connection))
                     copied = true
                 })
+                QuietButton("Reconnect now", { app.homing.location.LocationService.kickLink() })
             }
         }
+    }
+}
+
+/** The connection to the partner's phone, for diagnostics. No locations; onion addresses shortened. */
+private fun connectionText(link: app.homing.transport.LinkStatus, torDetail: String, addresses: Pair<String, String>?): String {
+    val now = System.currentTimeMillis()
+    fun ago(t: Long?) = t?.let { "${((now - it) / 60_000).coerceAtLeast(0)} min ago" } ?: "never"
+    return buildString {
+        appendLine("Connection to partner")
+        appendLine("Tor: $torDetail")
+        appendLine("Link: ${link.state.name.lowercase()}, last contact ${ago(link.lastContact)}")
+        appendLine("Attempts out: ${link.attempts} (last ${ago(link.lastAttemptAt)}); incoming: ${link.incoming}; handshake failures: ${link.handshakeFailures}")
+        appendLine("Last problem: ${link.lastError ?: "none"}")
+        append(
+            addresses?.let { (mine, partner) -> "Onion: mine ${mine}…, partner's ${partner}… (should be the other way round on their phone)" }
+                ?: "Onion: not set up",
+        )
     }
 }
