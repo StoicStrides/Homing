@@ -15,8 +15,8 @@ android {
         applicationId = "app.homing"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -90,6 +90,8 @@ dependencies {
 
     implementation(libs.bouncycastle)
     implementation(libs.zxing.core)
+    // Geometry only (merging a place's circles into one outline); no network code.
+    implementation(libs.jts.core)
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
@@ -108,7 +110,7 @@ dependencies {
 // Privacy guard: Homing may only ship libraries from this list. Anything else (analytics, ads,
 // crash reporting, Google Play Services, Firebase...) fails the build until it's reviewed and added here.
 val allowedLibraryGroups = listOf(
-    "androidx.", "org.jetbrains", "com.google.zxing", "org.bouncycastle", "net.zetetic", "org.maplibre.gl",
+    "androidx.", "org.jetbrains", "com.google.zxing", "org.locationtech.jts", "org.bouncycastle", "net.zetetic", "org.maplibre.gl",
     "info.guardianproject", "com.squareup.okhttp3", "com.squareup.okio", "com.google.guava",
     "com.google.code.gson", "com.google.auto.value", "com.jakewharton.timber", "org.jspecify",
 )

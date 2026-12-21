@@ -187,6 +187,8 @@ data class PlaceEntity(
     /** Notify this phone when the partner arrives at or leaves this place. */
     val notifyArrive: Boolean = true,
     val notifyLeave: Boolean = false,
+    /** More circles making up the same place, as "lat,lon,radius;…" (the first circle is latitude/longitude/radiusM). */
+    @ColumnInfo(defaultValue = "") val extraAreas: String = "",
 )
 
 /** Which marked place each person is at right now ([owner] is "me" or "partner"), and since when. */
@@ -196,3 +198,40 @@ data class PresenceEntity(
     val placeId: String?,
     val since: Long,
 )
+
+/**
+ * A small picture (about 160 px, WebP, no metadata). [key] is "avatar:me", "avatar:partner" or
+ * "item:<item id>". Shared only with the partner's phone.
+ */
+@Entity(tableName = "pictures")
+class PictureEntity(
+    @PrimaryKey val key: String,
+    val image: ByteArray,
+    val updatedAt: Long,
+)
+
+/**
+ * Something you carry, like keys, shared between both phones so you can see who has what.
+ * [holder] is "me", "partner" or "none" (left somewhere: a marked place or a spot).
+ */
+@Entity(tableName = "items")
+data class ItemEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val emoji: String,
+    val holder: String,
+    val leftPlaceId: String? = null,
+    val leftLatitude: Double? = null,
+    val leftLongitude: Double? = null,
+    /** Ask "Got your …?" when leaving the place it was left at. */
+    val remind: Boolean = true,
+    val hasPicture: Boolean = false,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+) {
+    companion object {
+        const val HOLDER_ME = "me"
+        const val HOLDER_PARTNER = "partner"
+        const val HOLDER_NONE = "none"
+    }
+}

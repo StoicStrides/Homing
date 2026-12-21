@@ -32,6 +32,12 @@ interface PeerStore {
 
     /** A marked place was added, changed or deleted on the partner's phone. */
     suspend fun onPlace(message: WireMessage.Place) {}
+
+    /** The partner's picture or an item's picture changed. */
+    suspend fun onPicture(message: WireMessage.Picture) {}
+
+    /** An item was added, changed (including who has it) or deleted on the partner's phone. */
+    suspend fun onItem(message: WireMessage.Item) {}
 }
 
 data class LinkStatus(
@@ -226,6 +232,14 @@ class PeerLink(
                     if (store.firstTimeReceived(message.id)) store.onPlace(message)
                     active.session.send(WireMessage.Ack(listOf(message.id)))
                 }
+                is WireMessage.Picture -> {
+                    if (store.firstTimeReceived(message.id)) store.onPicture(message)
+                    active.session.send(WireMessage.Ack(listOf(message.id)))
+                }
+                is WireMessage.Item -> {
+                    if (store.firstTimeReceived(message.id)) store.onItem(message)
+                    active.session.send(WireMessage.Ack(listOf(message.id)))
+                }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
                 WireMessage.Ping -> active.session.send(WireMessage.Pong)
                 WireMessage.Pong, is WireMessage.Unknown -> Unit
@@ -253,6 +267,8 @@ class PeerLink(
             is WireMessage.Location -> m.copy(id = id)
             is WireMessage.Event -> m.copy(id = id)
             is WireMessage.Place -> m.copy(id = id)
+            is WireMessage.Picture -> m.copy(id = id)
+            is WireMessage.Item -> m.copy(id = id)
             else -> m
         }
 

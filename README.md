@@ -42,7 +42,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Lost-contact alert: tells you when nothing has arrived from your partner's phone for 30 minutes
   (adjustable or off; 5 minutes during their SOS). Their SOS alert sounds like an alarm until opened.
 
-**Milestone 5: places and timeline** (this branch)
+**Milestone 5: places and timeline**
 - Long-press the map to mark a place (name and size); places sync to both phones, newest edit wins,
   and deletions sync too. Each of you chooses which arrivals and departures notify you.
 - Arrivals and departures are worked out on the moving phone from its own GPS, with a margin so a
@@ -51,6 +51,17 @@ No accounts, no servers, no third parties: data travels only between your two ph
   someone's there.
 - Timeline: each day's visits (staying within about 75 m for 5 minutes or more) and journeys, for
   either of you, over the last 30 days. Tap a visit to see it on the map, or mark an unmarked spot.
+
+**Polish: combined places, a quieter map, pictures and items** (this branch)
+- A place can be up to 8 circles, drawn as one merged outline, so odd shapes are one place. Long-press
+  the map while editing to add a circle; "Combine with another place" merges two, asking which name
+  and alerts to keep.
+- The map shows only the SOS button, one line about your partner and a menu; the controls fade while
+  you move the map. Tap either of you for a card with place, battery, connection and what you have.
+- Pictures for both of you and for items: cut to a small circle, stripped of all metadata, and sent
+  only to your partner's phone, encrypted.
+- Items (keys, wallet…): both of you see who has what. Mark one as left and Homing asks "Got it?"
+  with answer buttons when you leave that place. Left items appear on the map once zoomed in.
 
 Coming next: direct connection and Bluetooth (3, part 2), Walk me home, lost phone and widget (6).
 

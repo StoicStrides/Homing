@@ -178,6 +178,36 @@ interface HomingDao {
     @Query("DELETE FROM places")
     suspend fun clearPlaces()
 
+    @Query("SELECT * FROM pictures")
+    fun picturesFlow(): Flow<List<PictureEntity>>
+
+    @Query("SELECT * FROM pictures WHERE `key` = :key")
+    suspend fun picture(key: String): PictureEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePicture(picture: PictureEntity)
+
+    @Query("DELETE FROM pictures WHERE `key` = :key")
+    suspend fun deletePicture(key: String)
+
+    @Query("DELETE FROM pictures")
+    suspend fun clearPictures()
+
+    @Query("SELECT * FROM items WHERE deleted = 0 ORDER BY name COLLATE NOCASE")
+    fun itemsFlow(): Flow<List<ItemEntity>>
+
+    @Query("SELECT * FROM items WHERE deleted = 0")
+    suspend fun items(): List<ItemEntity>
+
+    @Query("SELECT * FROM items WHERE id = :id")
+    suspend fun item(id: String): ItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveItem(item: ItemEntity)
+
+    @Query("DELETE FROM items")
+    suspend fun clearItems()
+
     @Query("DELETE FROM events WHERE createdAt < :before")
     suspend fun deleteEventsBefore(before: Long)
 }
@@ -187,9 +217,9 @@ interface HomingDao {
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
-        PlaceEntity::class, PresenceEntity::class,
+        PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -279,6 +309,19 @@ abstract class HomingDatabase : RoomDatabase() {
         private const val PRESENCE_SQL =
             "CREATE TABLE IF NOT EXISTS `presence` (`owner` TEXT NOT NULL, `placeId` TEXT, `since` INTEGER NOT NULL, PRIMARY KEY(`owner`))"
 
+        /** Version 9 lets a place be made of several circles, and adds pictures and items. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE places ADD COLUMN extraAreas TEXT NOT NULL DEFAULT ''")
+                db.execSQL(PICTURES_SQL)
+                db.execSQL(ITEMS_SQL)
+            }
+        }
+        private const val PICTURES_SQL =
+            "CREATE TABLE IF NOT EXISTS `pictures` (`key` TEXT NOT NULL, `image` BLOB NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))"
+        private const val ITEMS_SQL =
+            "CREATE TABLE IF NOT EXISTS `items` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `holder` TEXT NOT NULL, `leftPlaceId` TEXT, `leftLatitude` REAL, `leftLongitude` REAL, `remind` INTEGER NOT NULL, `hasPicture` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -290,7 +333,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .build()
         }
     }

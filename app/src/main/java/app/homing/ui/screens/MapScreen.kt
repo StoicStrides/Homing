@@ -1,5 +1,20 @@
 package app.homing.ui.screens
 
+import android.graphics.Bitmap
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import app.homing.data.ItemEntity
+import app.homing.data.PresenceEntity
+import app.homing.items.ItemStore
+import app.homing.items.Pictures
+import app.homing.map.MapItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideOutVertically
@@ -116,42 +131,82 @@ fun MapScreen(
 ) {
     var recenter by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val app = context.applicationContext
     val scope = rememberCoroutineScope()
-    val places by remember { PlaceStore.placesFlow(context.applicationContext) }.collectAsState(initial = emptyList())
-    val presence by remember { PlaceStore.presenceFlow(context.applicationContext) }.collectAsState(initial = emptyList())
+    val places by remember { PlaceStore.placesFlow(app) }.collectAsState(initial = emptyList())
+    val presence by remember { PlaceStore.presenceFlow(app) }.collectAsState(initial = emptyList())
+    val items by remember { ItemStore.itemsFlow(app) }.collectAsState(initial = emptyList())
+    val pictureRows by remember { ItemStore.picturesFlow(app) }.collectAsState(initial = emptyList())
+    val pictures by produceState(emptyMap<String, Bitmap>(), pictureRows) {
+        value = withContext(Dispatchers.Default) { pictureRows.mapNotNull { row -> Pictures.decode(row.image)?.let { row.key to it } }.toMap() }
+    }
     var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
     var focus by remember { mutableStateOf<MapFocus?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     BackHandler(panel != PlacePanel.None) {
-        panel = (panel as? PlacePanel.Edit)?.returnTo ?: PlacePanel.None
+        panel = when (val p = panel) {
+            is PlacePanel.Edit -> p.returnTo
+            is PlacePanel.Combine -> p.returnTo
+            is PlacePanel.EditItem -> PlacePanel.Items
+            else -> PlacePanel.None
+        }
     }
     val draft = (panel as? PlacePanel.Edit)?.draft
     val shownPlaces = if (draft != null) places.filter { it.id != draft.id } + draft.preview() else places
-    fun placeName(owner: String) = presence.firstOrNull { it.owner == owner }?.placeId?.let { id -> places.firstOrNull { it.id == id }?.name }
+    fun placeOf(owner: String) = presence.firstOrNull { it.owner == owner }
+    fun placeName(id: String?) = id?.let { pid -> places.firstOrNull { it.id == pid }?.name }
+    val partnerInitial = partner.displayName.trim().take(1).uppercase().ifEmpty { "♥" }
+    val myBadge = remember(pictures[ItemStore.AVATAR_ME]) {
+        pictures[ItemStore.AVATAR_ME]?.let { Pictures.badge(context, it, null, null, 0, 30f) }
+    }
+    val partnerBadge = remember(pictures[ItemStore.AVATAR_PARTNER], partnerInitial) {
+        Pictures.badge(context, pictures[ItemStore.AVATAR_PARTNER], null, partnerInitial, 0xFFFF8CC6.toInt(), 34f)
+    }
+    val mapItems = remember(items, pictures) {
+        items.filter { it.holder == ItemEntity.HOLDER_NONE && it.leftLatitude != null && it.leftLongitude != null }.map {
+            MapItem(
+                it.id, it.leftLatitude!!, it.leftLongitude!!,
+                Pictures.badge(context, pictures[ItemStore.itemKey(it.id)], it.emoji, null, 0xFF201E27.toInt(), 26f, ring = 0xFFFF8CC6.toInt()),
+            )
+        }
+    }
+    // Controls step back while you move the map, and return when it settles.
+    val controlsAlpha by animateFloatAsState(if (dragging) 0.15f else 1f, tween(if (dragging) 150 else 400), label = "controls")
+
     Box(Modifier.fillMaxSize()) {
         if (mapInfo != null) {
             HomingMap(
-                mapFile, mapInfo, me, partnerPoint, partner.displayName, recenter, Modifier.fillMaxSize(),
+                mapFile, mapInfo, me, partnerPoint, recenter, Modifier.fillMaxSize(),
                 places = shownPlaces,
                 occupied = presence.mapNotNull { it.placeId }.toSet(),
                 focus = focus,
+                highlight = draft?.takeIf { it.circles.size > 1 }?.selectedCircle,
+                myBadge = myBadge,
+                partnerBadge = partnerBadge,
+                items = mapItems,
                 onLongPress = { lat, lon ->
-                    if (draft == null) panel = PlacePanel.Edit(PlaceDraft(null, "", lat, lon), returnTo = PlacePanel.None)
+                    val current = panel
+                    panel = when {
+                        current is PlacePanel.Edit -> current.copy(draft = current.draft.addCircle(lat, lon))
+                        current == PlacePanel.None || current == PlacePanel.Places -> PlacePanel.Edit(PlaceDraft.new(lat, lon), returnTo = current)
+                        else -> current
+                    }
                 },
+                onTap = { lat, lon ->
+                    val current = panel
+                    if (current is PlacePanel.Edit) panel = current.copy(draft = current.draft.selectAt(lat, lon))
+                },
+                onPersonTap = { owner -> if (draft == null) panel = PlacePanel.Person(owner) },
+                onGesture = { dragging = it },
             )
         } else {
             AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
 
-        // Settings, top left. The map's compass (shown only when the map is rotated) sits top right.
-        Box(Modifier.statusBarsPadding().padding(16.dp)) {
-            RoundButton("Settings", onOpenSettings) {
-                Icon(Icons.Outlined.Settings, contentDescription = null, tint = HomingColors.Text, modifier = Modifier.size(22.dp))
-            }
-        }
-
         SafetyBanners(
             partner, unlockedWithDuress,
-            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 76.dp),
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
         )
 
         AnimatedContent(
@@ -165,27 +220,51 @@ fun MapScreen(
             label = "bottom",
         ) { current ->
             when (current) {
-                PlacePanel.None -> Column(Modifier.navigationBarsPadding().padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlacePanel.None -> Column(Modifier.navigationBarsPadding().padding(16.dp).graphicsLayer { alpha = controlsAlpha }) {
+                    val needsSetup = sharing?.enabled != true ||
+                        !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context))
+                    when {
+                        needsSetup -> SharingSetupCard(onEnableSharing).also { Spacer(Modifier.height(12.dp)) }
+                        OnionKeys.parse(partner.onionAddress) == null ->
+                            ConnectPhonesCard(partner, myCode, onScanPartner).also { Spacer(Modifier.height(12.dp)) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         SosMapButton()
                         Spacer(Modifier.width(10.dp))
-                        MapPill("Timeline") { panel = PlacePanel.Timeline }
-                        Spacer(Modifier.width(8.dp))
-                        MapPill("Places") { panel = PlacePanel.Places }
-                        Spacer(Modifier.weight(1f))
-                        if (mapInfo != null) RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
-                    }
-                    when {
-                        sharing?.enabled != true || !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context)) ->
-                            SharingSetupCard(onEnableSharing)
-                        OnionKeys.parse(partner.onionAddress) == null -> ConnectPhonesCard(partner, myCode, onScanPartner)
-                        else -> StatusPanel(
-                            partner, me, partnerPoint, partnerPaused, link, torState, status, onPauseChange,
-                            myPlace = placeName(LocationPointEntity.OWNER_ME),
-                            partnerPlace = placeName(LocationPointEntity.OWNER_PARTNER),
-                        )
+                        PartnerBar(
+                            partner, partnerPoint, partnerPaused, link, placeName(placeOf(LocationPointEntity.OWNER_PARTNER)?.placeId),
+                            pictures[ItemStore.AVATAR_PARTNER], status, Modifier.weight(1f),
+                        ) { panel = PlacePanel.Person(LocationPointEntity.OWNER_PARTNER) }
+                        Spacer(Modifier.width(10.dp))
+                        Box {
+                            RoundButton("Menu", { menuOpen = true }) { MenuIcon() }
+                            MapMenu(
+                                menuOpen, { menuOpen = false },
+                                listOf(
+                                    "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
+                                    "Timeline" to { panel = PlacePanel.Timeline },
+                                    "Places" to { panel = PlacePanel.Places },
+                                    "Items" to { panel = PlacePanel.Items },
+                                    "Show us both" to { recenter++ },
+                                    "Settings" to onOpenSettings,
+                                ),
+                            )
+                        }
                     }
                 }
+                is PlacePanel.Person -> PersonSheet(
+                    owner = current.owner, partner = partner, me = me, partnerPoint = partnerPoint, partnerPaused = partnerPaused,
+                    link = link, torState = torState, status = status,
+                    presence = placeOf(current.owner), placeName = placeName(placeOf(current.owner)?.placeId),
+                    picture = pictures[if (current.owner == LocationPointEntity.OWNER_ME) ItemStore.AVATAR_ME else ItemStore.AVATAR_PARTNER],
+                    items = items.filter { it.holder == if (current.owner == LocationPointEntity.OWNER_ME) ItemEntity.HOLDER_ME else ItemEntity.HOLDER_PARTNER },
+                    pictures = pictures,
+                    onPauseChange = onPauseChange,
+                    onItem = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },
+                    onAllItems = { panel = PlacePanel.Items },
+                    onShowOnMap = { point -> focus = MapFocus(point.latitude, point.longitude) },
+                    onClose = { panel = PlacePanel.None },
+                )
                 PlacePanel.Places -> PlacesSheet(
                     places, presence, partner.displayName,
                     onEdit = { place ->
@@ -199,7 +278,7 @@ fun MapScreen(
                     onFocus = { lat, lon -> focus = MapFocus(lat, lon) },
                     onMarkPlace = { lat, lon ->
                         focus = MapFocus(lat, lon)
-                        panel = PlacePanel.Edit(PlaceDraft(null, "", lat, lon), returnTo = PlacePanel.Timeline)
+                        panel = PlacePanel.Edit(PlaceDraft.new(lat, lon), returnTo = PlacePanel.Timeline)
                     },
                     onClose = { panel = PlacePanel.None },
                 )
@@ -210,16 +289,61 @@ fun MapScreen(
                         onChange = { panel = editing.copy(draft = it) },
                         onSave = {
                             val d = editing.draft
-                            scope.launch {
-                                PlaceStore.save(context.applicationContext, d.id, d.name, d.latitude, d.longitude, d.radiusM, d.notifyArrive, d.notifyLeave)
-                            }
+                            scope.launch { PlaceStore.save(app, d.id, d.name, d.circles, d.notifyArrive, d.notifyLeave) }
                             panel = editing.returnTo
                         },
                         onDelete = {
-                            editing.draft.id?.let { id -> scope.launch { PlaceStore.delete(context.applicationContext, id) } }
+                            editing.draft.id?.let { id -> scope.launch { PlaceStore.delete(app, id) } }
                             panel = editing.returnTo
                         },
                         onCancel = { panel = editing.returnTo },
+                        onCombine = editing.draft.id?.takeIf { places.size > 1 }?.let { id ->
+                            { panel = PlacePanel.Combine(id, null, editing.returnTo) }
+                        },
+                    )
+                }
+                is PlacePanel.Combine -> {
+                    val combining = (panel as? PlacePanel.Combine) ?: current
+                    val place = places.firstOrNull { it.id == combining.placeId }
+                    if (place == null) {
+                        LaunchedEffect(Unit) { panel = combining.returnTo }
+                    } else {
+                        CombineSheet(
+                            place, places.firstOrNull { it.id == combining.otherId }, places,
+                            onPick = { panel = combining.copy(otherId = it.id) },
+                            onCombine = { detailsFrom ->
+                                val other = places.firstOrNull { it.id == combining.otherId }
+                                if (other != null) scope.launch { PlaceStore.combine(app, place, other, detailsFrom) }
+                                panel = combining.returnTo
+                            },
+                            onCancel = { panel = combining.returnTo },
+                        )
+                    }
+                }
+                PlacePanel.Items -> ItemsSheet(
+                    items, pictures, partner.displayName, ::placeName,
+                    onEdit = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },
+                    onAdd = { panel = PlacePanel.EditItem(ItemDraft(null)) },
+                    onClose = { panel = PlacePanel.None },
+                )
+                is PlacePanel.EditItem -> {
+                    val editing = (panel as? PlacePanel.EditItem) ?: current
+                    ItemEditorSheet(
+                        editing.draft,
+                        existingPicture = editing.draft.id?.let { pictures[ItemStore.itemKey(it)] },
+                        partnerName = partner.displayName,
+                        herePlace = placeName(placeOf(LocationPointEntity.OWNER_ME)?.placeId),
+                        onChange = { panel = PlacePanel.EditItem(it) },
+                        onSave = {
+                            val d = editing.draft
+                            scope.launch { saveItemDraft(app, d) }
+                            panel = PlacePanel.Items
+                        },
+                        onDelete = {
+                            editing.draft.id?.let { id -> scope.launch { ItemStore.delete(app, id) } }
+                            panel = PlacePanel.Items
+                        },
+                        onCancel = { panel = PlacePanel.Items },
                     )
                 }
             }
@@ -227,25 +351,166 @@ fun MapScreen(
     }
 }
 
-/** A small frosted button on the map, beside the SOS button. */
+/** Three short lines: the menu button's icon. */
 @Composable
-private fun MapPill(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .height(40.dp)
-            .shadow(10.dp, RoundedCornerShape(50))
-            .clip(RoundedCornerShape(50))
-            .background(HomingColors.Surface.copy(alpha = 0.92f))
-            .border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text)
+private fun MenuIcon() {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = size.minDimension * 0.1f
+        listOf(0.3f, 0.5f, 0.7f).forEachIndexed { i, y ->
+            val inset = if (i == 1) size.width * 0.18f else size.width * 0.1f
+            drawLine(HomingColors.Text, Offset(inset, size.height * y), Offset(size.width - inset, size.height * y), stroke, cap = StrokeCap.Round)
+        }
     }
 }
 
-/** A location crosshair: a ring with four ticks and a centre dot. */
+@Composable
+private fun MapMenu(open: Boolean, onDismiss: () -> Unit, entries: List<Pair<String, () -> Unit>>) {
+    MaterialTheme(shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(20.dp))) {
+        DropdownMenu(
+            expanded = open, onDismissRequest = onDismiss,
+            containerColor = HomingColors.SurfaceRaised,
+            border = androidx.compose.foundation.BorderStroke(1.dp, HomingColors.Outline),
+        ) {
+            entries.forEach { (label, action) ->
+                DropdownMenuItem(
+                    text = { Text(label, style = MaterialTheme.typography.bodyLarge, color = HomingColors.Text) },
+                    onClick = { onDismiss(); action() },
+                )
+            }
+        }
+    }
+}
+
+/** The one line of status on the map: your partner, where they are and how recently. Tap for more. */
+@Composable
+private fun PartnerBar(
+    partner: PartnerEntity,
+    point: LocationPointEntity?,
+    paused: Boolean,
+    link: LinkStatus,
+    place: String?,
+    picture: Bitmap?,
+    status: SharingStatus,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
+    val lastHeard = listOfNotNull(link.lastContact, point?.time).maxOrNull()
+    val connected = link.state == LinkStatus.State.CONNECTED
+    val lost = !connected && !paused && lastHeard != null && now - lastHeard >= LOST_CONTACT_MIN * 60_000
+    val text = when {
+        paused -> "${partner.displayName} paused sharing"
+        point != null -> (place?.let { "At $it" } ?: "Updated") + " · " + ago(point.time, now)
+        else -> "Waiting for ${partner.displayName}"
+    }
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .height(48.dp)
+            .shadow(12.dp, shape)
+            .clip(shape)
+            .background(HomingColors.Surface.copy(alpha = 0.92f))
+            .border(1.dp, if (lost) HomingColors.Alert.copy(alpha = 0.6f) else HomingColors.Outline, shape)
+            .clickable(onClick = onClick)
+            .padding(start = 6.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(picture, partner.displayName.take(1).uppercase(), 36.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, modifier = Modifier.weight(1f))
+        // Your own sharing, as a single dot: pink and lit while sharing, dim when paused.
+        LiveDot(active = !status.paused && status.running)
+    }
+}
+
+/** A person's card: where they are, battery, connection, what they have with them. */
+@Composable
+private fun PersonSheet(
+    owner: String,
+    partner: PartnerEntity,
+    me: LocationPointEntity?,
+    partnerPoint: LocationPointEntity?,
+    partnerPaused: Boolean,
+    link: LinkStatus,
+    torState: TorLink.State,
+    status: SharingStatus,
+    presence: PresenceEntity?,
+    placeName: String?,
+    picture: Bitmap?,
+    items: List<ItemEntity>,
+    pictures: Map<String, Bitmap>,
+    onPauseChange: (Boolean) -> Unit,
+    onItem: (ItemEntity) -> Unit,
+    onAllItems: () -> Unit,
+    onShowOnMap: (LocationPointEntity) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isMe = owner == LocationPointEntity.OWNER_ME
+    val point = if (isMe) me else partnerPoint
+    val name = if (isMe) "You" else partner.displayName
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) { Pictures.fromUri(context, uri) }
+                if (bytes != null) ItemStore.setPicture(context.applicationContext, ItemStore.AVATAR_ME, bytes)
+            }
+        }
+    }
+    MapSheet(name, onClose) {
+        Column(Modifier.padding(bottom = 20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(
+                    picture, if (isMe) "★" else partner.displayName.take(1).uppercase(), 64.dp,
+                    if (isMe) HomingColors.Pink else HomingColors.Blush,
+                    Modifier.clickable(enabled = isMe) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when {
+                            placeName != null && presence != null -> "At $placeName since ${clockTime(presence.since)}"
+                            point != null -> "Not at a marked place"
+                            else -> "No location yet"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (isMe) lastUpdate(me, now, status) else partnerDetail(partner, partnerPoint, partnerPaused, link, torState, now),
+                        style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                    )
+                }
+            }
+            if (isMe) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    QuietButton(if (picture != null) "Change picture" else "Add a picture", {
+                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }, color = HomingColors.Blush)
+                    if (picture != null) QuietButton("Remove", { scope.launch { ItemStore.setPicture(context.applicationContext, ItemStore.AVATAR_ME, null) } })
+                    Spacer(Modifier.weight(1f))
+                    QuietButton(if (status.paused) "Resume sharing" else "Pause sharing", { onPauseChange(!status.paused) }, color = HomingColors.Blush)
+                }
+            }
+            point?.let { QuietButton("Show on map", { onShowOnMap(it) }, color = HomingColors.Blush) }
+            Spacer(Modifier.height(10.dp))
+            Text(if (isMe) "With you" else "With ${partner.displayName}", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            if (items.isEmpty()) {
+                Text("Nothing marked.", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+            } else {
+                ItemChips(items, pictures, onItem)
+            }
+            QuietButton("All items", onAllItems, color = HomingColors.Blush)
+        }
+    }
+}
+
+private fun clockTime(time: Long): String = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(time))
+
 @Composable
 private fun CrosshairIcon() {
     Canvas(Modifier.size(22.dp)) {
@@ -294,96 +559,28 @@ private fun ConnectPhonesCard(partner: PartnerEntity, myCode: String?, onScan: (
     }
 }
 
-@Composable
-private fun StatusPanel(
-    partner: PartnerEntity,
-    me: LocationPointEntity?,
-    partnerPoint: LocationPointEntity?,
-    partnerPaused: Boolean,
-    link: LinkStatus,
-    torState: TorLink.State,
-    status: SharingStatus,
-    onPauseChange: (Boolean) -> Unit,
-    myPlace: String? = null,
-    partnerPlace: String? = null,
-) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-
-    AnimatedVisibility(shown, enter = slideInVertically { it / 2 } + fadeIn()) {
-        HomingCard(modifier = Modifier.fillMaxWidth()) {
-            PartnerRow(partner, partnerPoint, partnerPaused, link, torState, now, partnerPlace)
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(HomingColors.Outline))
-            Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LiveDot(active = !status.paused && status.running)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when {
-                            status.paused -> "Sharing paused"
-                            !status.running -> "Starting…"
-                            else -> "Sharing your location"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        (myPlace?.let { "At $it · " } ?: "") + lastUpdate(me, now, status),
-                        style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-                    )
-                }
-                QuietButton(if (status.paused) "Resume" else "Pause", { onPauseChange(!status.paused) }, color = HomingColors.Blush)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PartnerRow(
+/** The second line of the partner's card: connection, battery or what's wrong. */
+private fun partnerDetail(
     partner: PartnerEntity,
     point: LocationPointEntity?,
     paused: Boolean,
     link: LinkStatus,
     torState: TorLink.State,
     now: Long,
-    place: String? = null,
-) {
+): String {
     val connected = link.state == LinkStatus.State.CONNECTED
     val lastHeard = listOfNotNull(link.lastContact, point?.time).maxOrNull()
     val silentMin = lastHeard?.let { (now - it) / 60_000 }
     val lostContact = !connected && silentMin != null && silentMin >= LOST_CONTACT_MIN && !paused
-
-    val headline = when {
+    val updated = point?.let { "Updated ${ago(it.time, now)} · ${it.batteryPercent}% battery" }
+    return when {
         paused -> "${partner.displayName} paused sharing"
-        point != null -> "${partner.displayName} · " + (place?.let { "at $it · " } ?: "") + ago(point.time, now)
-        else -> partner.displayName
-    }
-    val detail = when {
         lostContact -> "No contact for ${duration(silentMin!!)}. Their phone may be off or out of signal."
-        connected -> "Connected privately" + (point?.let { " · ${it.batteryPercent}% battery" } ?: "")
+        connected -> (updated ?: "Connected") + " · connected privately"
         torState == TorLink.State.STARTING -> "Connecting to the Tor network…"
         torState == TorLink.State.FAILED -> "Couldn't reach the Tor network. Retrying every minute."
         point == null -> "Waiting for ${partner.displayName}'s phone to connect"
-        else -> "Last contact ${ago(lastHeard!!, now)} · reconnecting"
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(28.dp).clip(CircleShape).background(if (lostContact) HomingColors.Alert else HomingColors.Blush),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(partner.displayName.take(1).uppercase(), color = HomingColors.Midnight, style = MaterialTheme.typography.labelLarge)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(headline, style = MaterialTheme.typography.titleMedium)
-            Text(
-                detail, style = MaterialTheme.typography.bodyMedium,
-                color = if (lostContact) HomingColors.Alert else HomingColors.TextMuted,
-            )
-        }
+        else -> (updated ?: "") + " · reconnecting"
     }
 }
 

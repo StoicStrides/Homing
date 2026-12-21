@@ -4,8 +4,33 @@ import app.homing.location.LocationPolicy
 import kotlin.math.max
 import kotlin.math.min
 
-/** A place to test against: the parts of a marked place the logic needs. */
-data class Zone(val id: String, val name: String, val latitude: Double, val longitude: Double, val radiusM: Int)
+/** One circle of a place. */
+data class Circle(val latitude: Double, val longitude: Double, val radiusM: Int) {
+    companion object {
+        const val MAX_PER_PLACE = 8
+
+        fun encode(circles: List<Circle>) = circles.joinToString(";") { "${it.latitude},${it.longitude},${it.radiusM}" }
+
+        fun decode(text: String): List<Circle> = text.split(';').mapNotNull { part ->
+            val f = part.split(',')
+            if (f.size != 3) return@mapNotNull null
+            val lat = f[0].toDoubleOrNull() ?: return@mapNotNull null
+            val lon = f[1].toDoubleOrNull() ?: return@mapNotNull null
+            val r = f[2].toIntOrNull() ?: return@mapNotNull null
+            Circle(lat, lon, r)
+        }
+    }
+}
+
+/** A place to test against: its name and the circles that make it up (at least one). */
+data class Zone(val id: String, val name: String, val circles: List<Circle>) {
+    constructor(id: String, name: String, latitude: Double, longitude: Double, radiusM: Int) :
+        this(id, name, listOf(Circle(latitude, longitude, radiusM)))
+
+    /** How far a spot is outside the place: negative inside, 0 on the edge of the nearest circle. */
+    fun edgeDistance(latitude: Double, longitude: Double) =
+        circles.minOf { LocationPolicy.distanceM(latitude, longitude, it.latitude, it.longitude) - it.radiusM }
+}
 
 /** One recorded position. */
 data class Fix(val time: Long, val latitude: Double, val longitude: Double, val accuracyM: Float)
@@ -24,16 +49,14 @@ object GeoFence {
         val current = zones.firstOrNull { it.id == currentId }
         if (current != null) {
             val margin = max(30f, min(fix.accuracyM, 100f))
-            if (distance(fix, current) <= current.radiusM + margin) return current.id
+            if (current.edgeDistance(fix.latitude, fix.longitude) <= margin) return current.id
         }
         return zones
-            .map { it to distance(fix, it) }
-            .filter { (zone, d) -> d <= zone.radiusM }
+            .map { it to it.edgeDistance(fix.latitude, fix.longitude) }
+            .filter { (_, d) -> d <= 0 }
             .minByOrNull { it.second }
             ?.first?.id
     }
-
-    fun distance(fix: Fix, zone: Zone) = LocationPolicy.distanceM(fix.latitude, fix.longitude, zone.latitude, zone.longitude)
 }
 
 /** An entry in the daily timeline. */
@@ -119,8 +142,8 @@ object Timeline {
         for (stay in merged) {
             journey(cursor, stay.from)
             val zone = zones
-                .map { it to LocationPolicy.distanceM(stay.lat, stay.lon, it.latitude, it.longitude) }
-                .filter { (z, d) -> d <= z.radiusM + 25 }
+                .map { it to it.edgeDistance(stay.lat, stay.lon) }
+                .filter { (_, d) -> d <= 25 }
                 .minByOrNull { it.second }?.first
             entries += TimelineEntry.Visit(
                 points[stay.from].time, points[stay.to].time, stay.lat, stay.lon, zone,

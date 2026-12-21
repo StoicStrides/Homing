@@ -305,5 +305,7 @@ class HomingRepository(
         dao.clearSmsKeys()
         dao.clearPlaces()
         dao.clearPresence()
+        dao.clearPictures()
+        dao.clearItems()
     }
 }
