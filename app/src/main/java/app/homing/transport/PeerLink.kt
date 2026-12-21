@@ -85,6 +85,8 @@ class PeerLink(
     private var loop: Job? = null
 
     private inner class Active(val socket: Conn, val session: PeerSession, val initiatorKey: ByteArray) {
+        @Volatile var lastHeard: Long = clock()
+
         val newMessages = Channel<Unit>(Channel.CONFLATED)
         @Volatile var closed = false
         fun close() {
@@ -106,6 +108,20 @@ class PeerLink(
         _status.value = _status.value.copy(state = LinkStatus.State.STOPPED)
     }
 
+    /**
+     * During an SOS, a walk or live sharing: check the connection every 15 seconds, give up on a silent
+     * one after 45 seconds, and retry every 15 seconds at most, so a dropped connection costs seconds
+     * rather than minutes.
+     */
+    @Volatile var urgent = false
+        set(value) {
+            field = value
+            kick()
+        }
+
+    private val keepaliveMs get() = if (urgent) URGENT_KEEPALIVE_MS else KEEPALIVE_MS
+    private val silenceLimitMs get() = if (urgent) URGENT_SILENCE_MS else READ_TIMEOUT_MS.toLong()
+
     /** New outbox messages: send now if connected, otherwise try to connect sooner. */
     fun kick() {
         current?.newMessages?.trySend(Unit)
@@ -122,7 +138,7 @@ class PeerLink(
         var backoffMs = INITIAL_BACKOFF_MS
         while (scope.isActive) {
             if (current != null) {
-                withTimeoutOrNull(KEEPALIVE_MS) { wake.receive() }
+                withTimeoutOrNull(keepaliveMs) { wake.receive() }
                 continue
             }
             _status.value = _status.value.copy(
@@ -142,7 +158,7 @@ class PeerLink(
             } else {
                 if (current == null) _status.value = _status.value.copy(state = LinkStatus.State.WAITING)
                 withTimeoutOrNull(backoffMs) { wake.receive() }
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                backoffMs = (backoffMs * 2).coerceAtMost(if (urgent) INITIAL_BACKOFF_MS else MAX_BACKOFF_MS)
             }
         }
     }
@@ -209,8 +225,13 @@ class PeerLink(
                     lastSent = id
                 }
                 if (batch.size < BATCH) {
-                    val woke = withTimeoutOrNull(KEEPALIVE_MS) { active.newMessages.receive() }
+                    val woke = withTimeoutOrNull(keepaliveMs) { active.newMessages.receive() }
                     if (woke == null) active.session.send(WireMessage.Ping)
+                    // Nothing back for too long: the route through Tor has probably gone. Start a fresh one.
+                    if (clock() - active.lastHeard > silenceLimitMs) {
+                        _status.value = _status.value.copy(lastError = "No reply for ${silenceLimitMs / 1000} s; reconnecting")
+                        active.close()
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -221,6 +242,7 @@ class PeerLink(
     private suspend fun receiveLoop(active: Active) {
         while (!active.closed) {
             val message = runInterruptible(Dispatchers.IO) { active.session.receive() }
+            active.lastHeard = clock()
             heard()
             when (message) {
                 is WireMessage.Location -> {
@@ -263,6 +285,8 @@ class PeerLink(
         const val HANDSHAKE_TIMEOUT_MS = 60_000
         const val READ_TIMEOUT_MS = 180_000
         const val KEEPALIVE_MS = 60_000L
+        const val URGENT_KEEPALIVE_MS = 15_000L
+        const val URGENT_SILENCE_MS = 45_000L
         const val INITIAL_BACKOFF_MS = 15_000L
         const val MAX_BACKOFF_MS = 2 * 60_000L
         private const val BATCH = 50

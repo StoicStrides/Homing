@@ -1,5 +1,20 @@
 package app.homing.ui.screens
 
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.AnimatedVisibility
@@ -138,8 +153,57 @@ data class PlaceDraft(
 @Composable
 fun MapSheet(title: String, onClose: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+    // Swipe down to close: drags on the sheet itself, and lists pulled down past their top, move the
+    // sheet; let go far enough (or flick) and it closes, otherwise it springs back.
+    var drag by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 110.dp.toPx() }
+    val close by rememberUpdatedState(onClose)
+    fun settle(velocity: Float) {
+        if (drag > threshold || (velocity > 1_500f && drag > 0f)) {
+            close()
+        } else {
+            scope.launch { animate(drag, 0f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> drag = v } }
+        }
+    }
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0 && drag > 0f) {
+                    val used = maxOf(available.y, -drag)
+                    drag += used
+                    return Offset(0f, used)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0 && source == NestedScrollSource.UserInput) {
+                    drag += available.y
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (drag > 0f) {
+                    settle(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
     Column(
         modifier
+            .offset { IntOffset(0, drag.roundToInt()) }
+            .graphicsLayer { alpha = 1f - (drag / (threshold * 3)).coerceIn(0f, 0.5f) }
+            .nestedScroll(nested)
+            .draggable(
+                orientation = Orientation.Vertical,
+                state = rememberDraggableState { delta -> drag = (drag + delta).coerceAtLeast(0f) },
+                onDragStopped = { velocity -> settle(velocity) },
+            )
             .fillMaxWidth()
             .shadow(24.dp, shape)
             .clip(shape)

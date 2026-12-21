@@ -60,7 +60,9 @@ import app.homing.data.PartnerEntity
 import app.homing.data.SafetyStateEntity
 import app.homing.data.SafetyStore
 import app.homing.safety.LostPhone
+import app.homing.safety.Reliability
 import app.homing.safety.SosController
+import app.homing.safety.WalkController
 import app.homing.safety.SosTileService
 import app.homing.transport.SmsLink
 import app.homing.ui.GradientButton
@@ -103,7 +105,13 @@ fun SosMapButton() {
  * the duress PIN (shown only after unlocking with the main PIN).
  */
 @Composable
-fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier: Modifier = Modifier, onOpenWalk: () -> Unit = {}) {
+fun SafetyBanners(
+    partner: PartnerEntity,
+    unlockedWithDuress: Boolean,
+    modifier: Modifier = Modifier,
+    placeName: (String?) -> String? = { null },
+    onOpenWalk: () -> Unit = {},
+) {
     val context = LocalContext.current
     val state = safetyState() ?: return
     val name = partner.displayName
@@ -116,11 +124,14 @@ fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier:
             )
         }
         AnimatedVisibility(state.partnerWalkActive && !state.partnerSosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            WalkBanner("$name is walking home", "Since ${time(state.partnerWalkStartedAt)}. Their location updates every 20 seconds.")
+            WalkBanner(
+                "$name is ${WalkController.walking(placeName(state.partnerWalkDestinationId), state.partnerWalkDestinationId)}",
+                "Since ${time(state.partnerWalkStartedAt)}. Their location updates every 20 seconds.",
+            )
         }
         AnimatedVisibility(state.walkActive && !state.sosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             WalkBanner(
-                if (state.walkCheckAskedAt != 0L) "Are you OK? Tap to answer" else "Walk me home is on",
+                if (state.walkCheckAskedAt != 0L) "Are you OK? Tap to answer" else WalkController.label(placeName(state.walkDestinationId), state.walkDestinationId) + " is on",
                 if (state.walkCheckAskedAt != 0L) "An SOS goes off soon unless you answer." else "$name sees you every 20 seconds. Tap to end it.",
                 onOpenWalk,
             )
@@ -207,6 +218,8 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
     }
     LaunchedEffect(state.testTextSentAt) { while (true) { delay(5_000); refresh++ } }
 
+    PhoneSettingsCard()
+    Spacer(Modifier.height(16.dp))
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Safety", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))
@@ -389,5 +402,44 @@ fun LostPhoneControls(partner: PartnerEntity) {
                 }
             },
         )
+    }
+}
+
+/**
+ * Phone settings that stop Homing in the background (battery optimisation, restricted background use,
+ * location and notification permissions), each with a button to fix it, plus a tip for Samsung phones.
+ */
+@Composable
+fun PhoneSettingsCard() {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(3_000); tick++ } }
+    val issues = remember(tick) { Reliability.issues(context) }
+    HomingCard(modifier = Modifier.fillMaxWidth()) {
+        Text("Running in the background", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        if (issues.isEmpty()) {
+            Text("Android's settings all look right for Homing.", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+        }
+        issues.forEach { issue ->
+            Spacer(Modifier.height(8.dp))
+            Text(issue.title, style = MaterialTheme.typography.titleSmall, color = HomingColors.Alert)
+            Text(issue.detail, style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+            when (issue.fix) {
+                Reliability.Fix.BATTERY -> QuietButton("Allow", {
+                    @android.annotation.SuppressLint("BatteryLife")
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                    runCatching { context.startActivity(intent) }
+                }, color = HomingColors.Blush)
+                Reliability.Fix.APP_INFO -> QuietButton("Open App info", {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                }, color = HomingColors.Blush)
+                Reliability.Fix.NONE -> Unit
+            }
+        }
+        if (Reliability.isSamsung) {
+            Spacer(Modifier.height(10.dp))
+            Text(Reliability.SAMSUNG_TIP, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
+        }
     }
 }

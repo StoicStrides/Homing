@@ -53,7 +53,8 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
     var enteringPin by remember { mutableStateOf(false) }
-    MapSheet("Walk me home", onClose) {
+    val destinationName = places.firstOrNull { it.id == state.walkDestinationId }?.name
+    MapSheet(if (state.walkActive) WalkController.label(destinationName, state.walkDestinationId) else "Walk me", onClose) {
         Column(Modifier.padding(bottom = 20.dp)) {
             if (!state.walkActive) {
                 val home = places.firstOrNull { it.name.equals("home", ignoreCase = true) }
@@ -198,10 +199,10 @@ fun SpotSheet(
                 Spacer(Modifier.height(12.dp))
             }
             if (walkActive) {
-                Text("Walk me home is already on.", style = MaterialTheme.typography.bodyMedium)
+                Text("A walk is already on.", style = MaterialTheme.typography.bodyMedium)
                 QuietButton("Open it", onOpenWalk, color = HomingColors.Blush)
             } else {
-                GradientButton(if (place != null) "Walk me home to ${place.name}" else "Walk me here", onWalk, Modifier.fillMaxWidth())
+                GradientButton(WalkController.label(place?.name, if (place == null) WalkController.spotDestination(latitude, longitude) else place.id), onWalk, Modifier.fillMaxWidth())
             }
             Spacer(Modifier.height(4.dp))
             if (place != null) {

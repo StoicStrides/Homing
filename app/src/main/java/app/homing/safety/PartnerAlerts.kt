@@ -56,6 +56,10 @@ object PartnerAlerts {
         if (dao.countEvents(type, at) > 0) return false
         dao.addEvent(EventEntity(type = type, createdAt = at, sent = true))
         app.homing.widget.PartnerWidget.refresh(context, force = true)
+        if (Find.isRequest(kind)) {
+            Find.onRequest(context, kind)
+            return true
+        }
         if (WalkController.isWalkEvent(kind)) {
             WalkController.onPartnerEvent(context, kind, at)
             return true

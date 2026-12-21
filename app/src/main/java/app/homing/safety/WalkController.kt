@@ -61,6 +61,22 @@ object WalkController {
         return lat to lon
     }
 
+    /** The walk's name, after where it's going: "Walk me home", "Walk me to Work", "Walk me there", or "Walk me". */
+    fun label(destinationName: String?, destinationId: String): String = when {
+        destinationName?.trim().equals("home", ignoreCase = true) -> "Walk me home"
+        destinationName != null -> "Walk me to $destinationName"
+        isSpot(destinationId) -> "Walk me there"
+        else -> "Walk me"
+    }
+
+    /** How to say someone is on the walk: "walking home", "walking to Work", "on a walk". */
+    fun walking(destinationName: String?, destinationId: String): String = when {
+        destinationName?.trim().equals("home", ignoreCase = true) -> "walking home"
+        destinationName != null -> "walking to $destinationName"
+        isSpot(destinationId) -> "walking to a spot on the map"
+        else -> "on a walk"
+    }
+
     fun isWalkEvent(kind: String) = kind.startsWith(START) || kind.startsWith(END) || kind == STILL || kind == OK
 
     suspend fun start(context: Context, destinationId: String?) {
@@ -151,7 +167,7 @@ object WalkController {
     private fun askAreYouOk(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_CHECK, "Walk me home check", NotificationManager.IMPORTANCE_HIGH).apply {
+            NotificationChannel(CHANNEL_CHECK, "Walk me check", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "\"Are you OK?\" when you've stopped moving on a walk."
                 enableVibration(true)
             },
@@ -186,24 +202,24 @@ object WalkController {
             kind.startsWith(START) -> {
                 val destination = kind.removePrefix(START)
                 SafetyStore.update(context) { it.copy(partnerWalkActive = true, partnerWalkStartedAt = time, partnerWalkDestinationId = destination) }
-                val place = dao.place(destination)?.takeIf { !it.deleted }?.name ?: if (isSpot(destination)) "a spot on the map" else null
-                tell(context, "$name started Walk me home", (place?.let { "Heading to $it. " } ?: "") + "Their location updates every 20 seconds.")
+                val place = dao.place(destination)?.takeIf { !it.deleted }?.name
+                tell(context, "$name is ${walking(place, destination)}", "Their location updates every 20 seconds until they get there.")
             }
             kind.startsWith(END) -> {
                 val state = SafetyStore.get(context)
                 SafetyStore.update(context) { it.copy(partnerWalkActive = false) }
                 val place = dao.place(state.partnerWalkDestinationId)?.takeIf { !it.deleted }?.name
                 if (kind.endsWith("arrived")) {
-                    tell(context, "$name got to ${place ?: "their destination"} safely", "Walk me home has ended.")
+                    tell(context, "$name got to ${place ?: "where they were going"} safely", "${label(place, state.partnerWalkDestinationId)} has ended.")
                 } else {
-                    tell(context, "$name ended Walk me home", "They marked themselves safe.")
+                    tell(context, "$name ended ${label(place, state.partnerWalkDestinationId)}", "They marked themselves safe.")
                 }
             }
             kind == STILL -> tell(
                 context, "$name hasn't moved for 5 minutes",
                 "Homing is asking if they're OK. If they don't answer in 2 minutes, you'll get an SOS.", important = true,
             )
-            kind == OK -> tell(context, "$name says they're OK", "Walk me home carries on.")
+            kind == OK -> tell(context, "$name says they're OK", "Their walk carries on.")
         }
     }
 
@@ -211,7 +227,7 @@ object WalkController {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_PARTNER, "Partner's walks", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "When your partner starts or ends Walk me home, or stops moving on the way."
+                description = "When your partner starts or ends a walk, or stops moving on the way."
             },
         )
         manager.notify(

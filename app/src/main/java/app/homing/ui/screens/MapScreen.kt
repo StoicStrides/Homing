@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import app.homing.safety.Reliability
+import app.homing.safety.Find
 import app.homing.location.LocationPolicy
 import app.homing.safety.SosController
 import app.homing.safety.WalkController
@@ -141,9 +143,11 @@ fun MapScreen(
     val places by remember { PlaceStore.placesFlow(app) }.collectAsState(initial = emptyList())
     val presence by remember { PlaceStore.presenceFlow(app) }.collectAsState(initial = emptyList())
     val items by remember { ItemStore.itemsFlow(app) }.collectAsState(initial = emptyList())
-    val pictureRows by remember { ItemStore.picturesFlow(app) }.collectAsState(initial = emptyList())
-    val pictures by produceState(emptyMap<String, Bitmap>(), pictureRows) {
-        value = withContext(Dispatchers.Default) { pictureRows.mapNotNull { row -> Pictures.decode(row.image)?.let { row.key to it } }.toMap() }
+    // Pictures start from the last ones decoded, so reopening the map never flashes the letters first.
+    val pictureRows by remember { ItemStore.picturesFlow(app) }.collectAsState(initial = null)
+    val pictures by produceState(Pictures.lastDecoded, pictureRows) {
+        val rows = pictureRows ?: return@produceState
+        value = withContext(Dispatchers.Default) { Pictures.decodeAll(rows) }
     }
     val safety by remember { SafetyStore.flow(app) }.collectAsState(initial = null)
     // The routes of walks in progress, drawn as a line.
@@ -160,6 +164,9 @@ fun MapScreen(
     }
     var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
     var focus by remember { mutableStateOf<MapFocus?>(null) }
+    // A small pin for the timeline stop being looked at; gone once the timeline closes.
+    var pin by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    LaunchedEffect(panel) { if (panel != PlacePanel.Timeline) pin = null }
     var dragging by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     BackHandler(panel != PlacePanel.None) {
@@ -178,8 +185,10 @@ fun MapScreen(
     val myBadge = remember(pictures[ItemStore.AVATAR_ME]) {
         pictures[ItemStore.AVATAR_ME]?.let { Pictures.badge(context, it, null, null, 0, 30f) }
     }
-    val partnerBadge = remember(pictures[ItemStore.AVATAR_PARTNER], partnerInitial) {
-        Pictures.badge(context, pictures[ItemStore.AVATAR_PARTNER], null, partnerInitial, 0xFFFF8CC6.toInt(), 34f)
+    // Until the pictures have loaded once, show nothing new rather than the letter in place of a picture.
+    val partnerBadge = remember(pictures[ItemStore.AVATAR_PARTNER], partnerInitial, pictureRows == null) {
+        if (pictureRows == null && pictures.isEmpty()) null
+        else Pictures.badge(context, pictures[ItemStore.AVATAR_PARTNER], null, partnerInitial, 0xFFFF8CC6.toInt(), 34f)
     }
     val mapItems = remember(items, pictures) {
         items.filter { it.holder == ItemEntity.HOLDER_NONE && it.leftLatitude != null && it.leftLongitude != null }.map {
@@ -204,6 +213,7 @@ fun MapScreen(
                 partnerBadge = partnerBadge,
                 items = mapItems,
                 trails = trails,
+                pin = pin,
                 onLongPress = { lat, lon ->
                     val current = panel
                     panel = when {
@@ -216,6 +226,9 @@ fun MapScreen(
                     val current = panel
                     when {
                         current is PlacePanel.Edit -> panel = current.copy(draft = current.draft.selectAt(lat, lon))
+                        // Tapping the map closes a card or list (but not the timeline or an editor, which you look at the map with).
+                        current is PlacePanel.Person || current == PlacePanel.Places || current == PlacePanel.Items ||
+                            current == PlacePanel.Walk -> panel = PlacePanel.None
                         current == PlacePanel.None || current is PlacePanel.Spot -> {
                             // A tap on a marked place, or anywhere else: what can be done there.
                             val hit = places
@@ -236,6 +249,7 @@ fun MapScreen(
         SafetyBanners(
             partner, unlockedWithDuress,
             Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            placeName = ::placeName,
             onOpenWalk = { panel = PlacePanel.Walk },
         )
 
@@ -272,7 +286,7 @@ fun MapScreen(
                                 menuOpen, { menuOpen = false },
                                 listOf(
                                     "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
-                                    "Walk me home" to { panel = PlacePanel.Walk },
+                                    "Walk me" to { panel = PlacePanel.Walk },
                                     "Update my location" to {
                                         LocationService.updateNow(context)
                                         panel = PlacePanel.Person(LocationPointEntity.OWNER_ME)
@@ -310,7 +324,10 @@ fun MapScreen(
                 )
                 PlacePanel.Timeline -> TimelineSheet(
                     partner.displayName, places,
-                    onFocus = { lat, lon -> focus = MapFocus(lat, lon) },
+                    onFocus = { lat, lon ->
+                        focus = MapFocus(lat, lon)
+                        pin = lat to lon
+                    },
                     onMarkPlace = { lat, lon ->
                         focus = MapFocus(lat, lon)
                         panel = PlacePanel.Edit(PlaceDraft.new(lat, lon), returnTo = PlacePanel.Timeline)
@@ -518,6 +535,9 @@ private fun PersonSheet(
             }
         }
     }
+    val live by LocationService.live.collectAsState()
+    val requestedAt by Find.requestedAt.collectAsState()
+    LaunchedEffect(live, requestedAt) { while (true) { delay(5_000); now = System.currentTimeMillis() } }
     MapSheet(name, onClose) {
         Column(Modifier.padding(bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,6 +573,39 @@ private fun PersonSheet(
                 }
             }
             point?.let { QuietButton("Show on map", { onShowOnMap(it) }, color = HomingColors.Blush) }
+            if (!isMe) {
+                val finding = live > now
+                GradientButton(
+                    if (finding) "Finding ${partner.displayName}…" else "Find ${partner.displayName} now",
+                    { scope.launch { Find.request(context.applicationContext) } },
+                    Modifier.fillMaxWidth(),
+                )
+                val line = when {
+                    requestedAt == 0L || now - requestedAt > LocationService.LIVE_MS ->
+                        "Asks ${partner.displayName}'s phone for a fresh reading now, then you both share every 10 seconds for 10 minutes."
+                    partnerPoint != null && partnerPoint.time >= requestedAt - 5_000 ->
+                        "Live: updated ${ago(partnerPoint.time, now)}. Sharing live until ${clockTime(live.coerceAtLeast(requestedAt + LocationService.LIVE_MS))}."
+                    link.state != LinkStatus.State.CONNECTED ->
+                        "Asked at ${clockTime(requestedAt)}. ${partner.displayName}'s phone isn't connected right now; it gets the request as soon as it reconnects."
+                    else -> "Asked at ${clockTime(requestedAt)}. Waiting for ${partner.displayName}'s phone…"
+                }
+                Text(line, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 6.dp))
+            }
+            if (isMe && live > now) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    Text("Sharing live until ${clockTime(live)}", style = MaterialTheme.typography.bodyMedium, color = HomingColors.Blush, modifier = Modifier.weight(1f))
+                    QuietButton("Stop", { LocationService.setLive(context, 0) })
+                }
+            }
+            if (isMe) {
+                val problems = remember(now) { Reliability.issues(context) }
+                if (problems.isNotEmpty()) {
+                    Text(
+                        "${problems.first().title}: Homing may be stopped in the background. See Settings.",
+                        style = MaterialTheme.typography.bodySmall, color = HomingColors.Alert, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
             if (isMe) {
                 val manual by LocationService.manual.collectAsState()
                 GradientButton(

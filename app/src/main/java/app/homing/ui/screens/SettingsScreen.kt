@@ -306,7 +306,9 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
     val selfTest by app.homing.location.LocationService.selfTest.collectAsStateWithLifecycle()
     var refresh by remember { mutableStateOf(0) }
     val torLog = remember(open, refresh, selfTest, link) { app.homing.location.LocationService.torLog() }
-    val connection = connectionText(link, torDetail, addresses, selfTest, torLog)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val connection = connectionText(link, torDetail, addresses, selfTest, torLog) + "\n\n" +
+        remember(open, refresh) { app.homing.safety.Reliability.summary(context) }
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
