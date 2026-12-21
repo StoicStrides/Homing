@@ -78,6 +78,7 @@ import app.homing.safety.SosController
 import app.homing.security.PinRules
 import app.homing.transport.SmsLink
 import app.homing.ui.theme.HomingColors
+import androidx.compose.animation.core.spring
 import app.homing.ui.theme.HomingTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +98,7 @@ import java.util.Date
 class SosActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preferTopRefreshRate()
         setShowWhenLocked(true)
         enableEdgeToEdge()
         val showSilent = intent.getBooleanExtra(EXTRA_SHOW_SILENT, false)
@@ -212,6 +214,14 @@ private fun HoldButton(onComplete: suspend () -> Unit) {
     val haptics = LocalHapticFeedback.current
     var started by remember { mutableStateOf(false) }
     val pressScale = remember { Animatable(1f) }
+    val burst = remember { Animatable(0f) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    // A light tick at each quarter as the ring fills, so you can feel it counting.
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { (progress.value * 4).toInt() }.collect { step ->
+            if (step in 1..3) Haptics.tick(view)
+        }
+    }
     Box(
         Modifier
             .size(240.dp)
@@ -225,7 +235,9 @@ private fun HoldButton(onComplete: suspend () -> Unit) {
                         launch { pressScale.animateTo(0.94f, tween(150)) }
                         progress.animateTo(1f, tween(((1f - progress.value) * HOLD_MS).toInt(), easing = LinearEasing))
                         started = true
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        Haptics.confirm(view)
+                        launch { burst.animateTo(1f, tween(750, easing = FastOutSlowInEasing)) }
+                        launch { pressScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 300f)) }
                         onComplete()
                     }
                     tryAwaitRelease()
@@ -250,6 +262,14 @@ private fun HoldButton(onComplete: suspend () -> Unit) {
                 topLeft = Offset(inset, inset), size = Size(size.width - stroke, size.height - stroke),
                 style = Stroke(stroke, cap = StrokeCap.Round),
             )
+            // When it fires: a ring bursts outward and fades.
+            if (burst.value > 0f && burst.value < 1f) {
+                drawCircle(
+                    HomingColors.Alert.copy(alpha = 0.6f * (1f - burst.value)),
+                    radius = size.minDimension / 2 * (0.75f + 0.45f * burst.value),
+                    style = Stroke(stroke * (1.5f - burst.value)),
+                )
+            }
         }
         Box(
             Modifier

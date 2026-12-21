@@ -1,5 +1,17 @@
 package app.homing.ui.screens
 
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import app.homing.ui.PulseRings
+import app.homing.ui.tactile
 import app.homing.safety.Reliability
 import app.homing.safety.Find
 import app.homing.location.LocationPolicy
@@ -163,6 +175,7 @@ fun MapScreen(
         }
     }
     var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
+    val liveUntil by LocationService.live.collectAsState()
     var focus by remember { mutableStateOf<MapFocus?>(null) }
     // A small pin for the timeline stop being looked at; gone once the timeline closes.
     var pin by remember { mutableStateOf<Pair<Double, Double>?>(null) }
@@ -278,6 +291,7 @@ fun MapScreen(
                         PartnerBar(
                             partner, partnerPoint, partnerPaused, link, placeName(placeOf(LocationPointEntity.OWNER_PARTNER)?.placeId),
                             pictures[ItemStore.AVATAR_PARTNER], status, Modifier.weight(1f),
+                            live = liveUntil > System.currentTimeMillis(),
                         ) { panel = PlacePanel.Person(LocationPointEntity.OWNER_PARTNER) }
                         Spacer(Modifier.width(10.dp))
                         Box {
@@ -439,17 +453,53 @@ private fun MenuIcon() {
 
 @Composable
 private fun MapMenu(open: Boolean, onDismiss: () -> Unit, entries: List<Pair<String, () -> Unit>>) {
-    MaterialTheme(shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(20.dp))) {
-        DropdownMenu(
-            expanded = open, onDismissRequest = onDismiss,
-            containerColor = HomingColors.SurfaceRaised,
-            border = androidx.compose.foundation.BorderStroke(1.dp, HomingColors.Outline),
+    // Springs open from the menu button's corner, with its entries following one after another.
+    val visible = remember { MutableTransitionState(false) }
+    visible.targetState = open
+    if (!visible.currentState && !visible.targetState) return
+    val lift = with(LocalDensity.current) { 60.dp.roundToPx() }
+    Popup(
+        alignment = Alignment.BottomEnd,
+        offset = IntOffset(0, -lift),
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        AnimatedVisibility(
+            visibleState = visible,
+            enter = scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.6f, transformOrigin = TransformOrigin(1f, 1f)) +
+                fadeIn(tween(120)),
+            exit = scaleOut(tween(140), targetScale = 0.85f, transformOrigin = TransformOrigin(1f, 1f)) + fadeOut(tween(140)),
         ) {
-            entries.forEach { (label, action) ->
-                DropdownMenuItem(
-                    text = { Text(label, style = MaterialTheme.typography.bodyLarge, color = HomingColors.Text) },
-                    onClick = { onDismiss(); action() },
-                )
+            val shape = RoundedCornerShape(24.dp)
+            Column(
+                Modifier
+                    .width(220.dp)
+                    .shadow(24.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
+                    .clip(shape)
+                    .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
+                    .border(1.dp, HomingColors.Outline, shape)
+                    .padding(vertical = 8.dp),
+            ) {
+                entries.forEachIndexed { index, (label, action) ->
+                    val appear = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        delay(25L * index)
+                        appear.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
+                    }
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = HomingColors.Text,
+                        modifier = Modifier
+                            .tactile { onDismiss(); action() }
+                            .graphicsLayer {
+                                alpha = appear.value
+                                translationX = (1f - appear.value) * 24.dp.toPx()
+                            }
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                }
             }
         }
     }
@@ -466,6 +516,7 @@ private fun PartnerBar(
     picture: Bitmap?,
     status: SharingStatus,
     modifier: Modifier,
+    live: Boolean = false,
     onClick: () -> Unit,
 ) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -480,19 +531,28 @@ private fun PartnerBar(
     }
     val shape = RoundedCornerShape(50)
     Row(
-        modifier
+        modifier.tactile(onClick = onClick)
             .height(48.dp)
             .shadow(12.dp, shape)
             .clip(shape)
             .background(HomingColors.Surface.copy(alpha = 0.92f))
             .border(1.dp, if (lost) HomingColors.Alert.copy(alpha = 0.6f) else HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(start = 6.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(picture, partner.displayName.take(1).uppercase(), 36.dp)
+        PulseRings(active = live, size = 40.dp) { Avatar(picture, partner.displayName.take(1).uppercase(), 36.dp) }
         Spacer(Modifier.width(10.dp))
-        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, modifier = Modifier.weight(1f))
+        // New status rolls up into place rather than snapping.
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                (slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it / 2 } + fadeIn(tween(220))) togetherWith
+                    (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(160)))
+            },
+            modifier = Modifier.weight(1f),
+            label = "barText",
+        ) { shown -> Text(shown, style = MaterialTheme.typography.bodyLarge, maxLines = 1) }
         // Your own sharing, as a single dot: pink and lit while sharing, dim when paused.
         LiveDot(active = !status.paused && status.running)
     }
@@ -541,11 +601,13 @@ private fun PersonSheet(
     MapSheet(name, onClose) {
         Column(Modifier.padding(bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(
-                    picture, if (isMe) "★" else partner.displayName.take(1).uppercase(), 64.dp,
-                    if (isMe) HomingColors.Pink else HomingColors.Blush,
-                    Modifier.clickable(enabled = isMe) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                )
+                PulseRings(active = live > now, size = 84.dp) {
+                    Avatar(
+                        picture, if (isMe) "★" else partner.displayName.take(1).uppercase(), 64.dp,
+                        if (isMe) HomingColors.Pink else HomingColors.Blush,
+                        Modifier.tactile(enabled = isMe) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    )
+                }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -657,13 +719,13 @@ private fun CrosshairIcon() {
 @Composable
 private fun RoundButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
     Box(
-        Modifier
+        Modifier.tactile(onClick = onClick)
             .size(48.dp)
             .shadow(12.dp, CircleShape)
             .clip(CircleShape)
             .background(HomingColors.Surface.copy(alpha = 0.92f))
             .border(1.dp, HomingColors.Outline, CircleShape)
-            .clickable(onClick = onClick)
+            
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { icon() }
@@ -870,7 +932,7 @@ private fun SharingSetupCard(onEnableSharing: () -> Unit) {
             Text(
                 "Skip for now",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clickable { onEnableSharing() }.padding(12.dp),
+                modifier = Modifier.tactile { onEnableSharing() }.fillMaxWidth().padding(12.dp),
             )
         }
     }

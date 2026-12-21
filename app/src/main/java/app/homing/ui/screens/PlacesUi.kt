@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.tactile
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -271,12 +272,12 @@ fun PlacesSheet(
 private fun PlaceRow(title: String, detail: String, highlighted: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     Row(
-        Modifier
+        Modifier.tactile(onClick = onClick)
             .fillMaxWidth()
             .clip(shape)
             .background(HomingColors.Surface)
             .border(1.dp, if (highlighted) HomingColors.Pink.copy(alpha = 0.5f) else HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -470,7 +471,7 @@ private fun VisitRow(
     val ongoing = visit.ongoing && live
     val minutes = ((if (ongoing) System.currentTimeMillis() else visit.end) - visit.start) / 60_000
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable { onFocus(visit.latitude, visit.longitude) }.padding(vertical = 8.dp),
+        Modifier.tactile { onFocus(visit.latitude, visit.longitude) }.fillMaxWidth().clip(RoundedCornerShape(18.dp)).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -525,11 +526,11 @@ private fun JourneyRow(journey: TimelineEntry.Journey) {
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Box(
-        Modifier
+        Modifier.tactile(onClick = onClick)
             .clip(shape)
             .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
             .border(1.dp, HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text)

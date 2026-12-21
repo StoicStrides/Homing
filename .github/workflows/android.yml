@@ -40,10 +40,11 @@ jobs:
         run: .github/scripts/gradle.sh verifyPrivacy
       - name: Unit tests
         run: .github/scripts/gradle.sh testDebugUnitTest
-      - name: Build debug APK
-        run: .github/scripts/gradle.sh assembleDebug
+      # The release build: not debuggable, so Android compiles it fully and animations run smoothly.
+      - name: Build APK
+        run: .github/scripts/gradle.sh assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: homing-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: homing-apk
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 14

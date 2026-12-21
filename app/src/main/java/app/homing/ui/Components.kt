@@ -1,5 +1,7 @@
 package app.homing.ui
 
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -78,13 +80,44 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
         label = "press",
     )
     val shape = RoundedCornerShape(50)
+    val view = androidx.compose.ui.platform.LocalView.current
+    // Now and then a soft sheen sweeps across, so the main button never looks flat.
+    val sheen by androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen").animateFloat(
+        initialValue = -0.6f, targetValue = 1.6f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.keyframes {
+                durationMillis = 5200
+                -0.6f at 0
+                -0.6f at 3400
+                1.6f at 4600 using androidx.compose.animation.core.FastOutSlowInEasing
+                1.6f at 5200
+            },
+        ),
+        label = "sheenX",
+    )
     Box(
         modifier
             .scale(scale)
             .shadow(if (enabled) 18.dp else 0.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
             .clip(shape)
             .background(if (enabled) HomingColors.Gradient else androidx.compose.ui.graphics.SolidColor(HomingColors.SurfaceRaised))
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            .drawWithContent {
+                drawContent()
+                if (enabled) {
+                    val x = size.width * sheen
+                    drawRect(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
+                            start = androidx.compose.ui.geometry.Offset(x - size.height * 1.5f, 0f),
+                            end = androidx.compose.ui.geometry.Offset(x + size.height * 1.5f, size.height),
+                        ),
+                    )
+                }
+            }
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled) {
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
             .height(56.dp)
             .padding(horizontal = 28.dp),
         contentAlignment = Alignment.Center,
@@ -96,9 +129,9 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
 @Composable
 fun QuietButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = HomingColors.TextMuted) {
     Box(
-        modifier
+        modifier.tactile(onClick = onClick)
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
+            
             .height(48.dp)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
@@ -149,7 +182,7 @@ fun PinPad(
             Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) { extraKey?.invoke() }
             KeyButton("0") { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDigit('0') }
             Box(
-                Modifier.size(76.dp).clip(CircleShape).clickable(onClick = onDelete)
+                Modifier.tactile(onClick = onDelete).size(76.dp).clip(CircleShape)
                     .semantics { contentDescription = "Delete" },
                 contentAlignment = Alignment.Center,
             ) { Text("⌫", fontSize = 22.sp, color = HomingColors.TextMuted) }

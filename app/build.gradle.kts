@@ -15,8 +15,8 @@ android {
         applicationId = "app.homing"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8.0"
+        versionCode = 9
+        versionName = "0.9.0"
         // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -40,7 +40,11 @@ android {
         }
         release {
             if (keystorePath != null) signingConfig = signingConfigs.getByName("homing")
-            isMinifyEnabled = true
+            // Not debuggable, so Android compiles it ahead of time and installs the libraries' baseline
+            // profiles: that's what makes Compose animations smooth. Code shrinking stays off for now:
+            // Tor, SQLCipher and MapLibre use native code and reflection, and a shrinking mistake would only
+            // show up as a crash on the phone.
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -127,6 +131,6 @@ val verifyPrivacy = tasks.register("verifyPrivacy") {
 }
 // Kept as an alias so older instructions and CI keep working.
 tasks.register("verifyNoNetworkAccess") { dependsOn(verifyPrivacy) }
-tasks.matching { it.name == "testDebugUnitTest" || it.name == "assembleDebug" }.configureEach {
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "assembleDebug" || it.name == "assembleRelease" }.configureEach {
     dependsOn(verifyPrivacy)
 }

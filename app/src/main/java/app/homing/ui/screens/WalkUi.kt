@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.tactile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,14 +157,14 @@ private fun WalkPin(onAccepted: suspend (duress: Boolean) -> Unit, onBack: () ->
 private fun SelectChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Box(
-        Modifier
+        Modifier.tactile(onClick = onClick)
             .clip(shape)
             .background(
                 if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta))
                 else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)),
             )
             .border(1.dp, HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) { Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text) }
 }

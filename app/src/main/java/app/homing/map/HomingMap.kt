@@ -23,6 +23,8 @@ import app.homing.data.LocationPointEntity
 import app.homing.data.PlaceEntity
 import app.homing.places.Circle
 import app.homing.places.PlaceStore
+import app.homing.ui.fps
+import app.homing.ui.topRefreshRate
 import org.locationtech.jts.geom.Coordinate
 import org.locationtech.jts.geom.Geometry
 import org.locationtech.jts.geom.GeometryFactory
@@ -100,7 +102,11 @@ fun HomingMap(
     val gesture by rememberUpdatedState(onGesture)
     val mapView = remember {
         MapLibre.getInstance(context)
-        MapView(context).apply { onCreate(null) }
+        MapView(context).apply {
+            onCreate(null)
+            // Let the map draw as fast as the screen refreshes (120 fps on a 120 Hz screen) while it moves.
+            setMaximumFps(context.topRefreshRate().fps())
+        }
     }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
@@ -486,6 +492,9 @@ private class MarkerAnimator(private val id: String, private val colour: String,
     private var accuracy: CircleLayer? = null
     private var dot: CircleLayer? = null
     private var badge: SymbolLayer? = null
+    private var ripple: CircleLayer? = null
+    private var rippleAnimator: ValueAnimator? = null
+    private var target: Pair<Double, Double>? = null
     private var current: Pair<Double, Double>? = null
     private var glide: ValueAnimator? = null
     private var stale = false
@@ -531,8 +540,18 @@ private class MarkerAnimator(private val id: String, private val colour: String,
             PropertyFactory.iconIgnorePlacement(true),
             PropertyFactory.visibility(Property.NONE),
         )
+        // A single ring that ripples out when a fresh position arrives: a small sign the update came in.
+        val arrive = CircleLayer("$id-ripple", id).withProperties(
+            PropertyFactory.circleColor("#00000000"),
+            PropertyFactory.circleRadius(0f),
+            PropertyFactory.circleStrokeColor(colour),
+            PropertyFactory.circleStrokeWidth(2f),
+            PropertyFactory.circleStrokeOpacity(0f),
+        )
         style.addLayer(acc)
+        style.addLayer(arrive)
         style.addLayer(ring)
+        ripple = arrive
         style.addLayer(centre)
         style.addLayer(picture)
         source = src
@@ -570,11 +589,15 @@ private class MarkerAnimator(private val id: String, private val colour: String,
     }
 
     fun moveTo(lat: Double, lon: Double, accuracyM: Float, isStale: Boolean) {
+        val fresh = target != (lat to lon)
+        target = lat to lon
+        if (fresh && current != null && !isStale) rippleOnce()
         stale = isStale
         dot?.setProperties(PropertyFactory.circleColor(if (isStale) STALE else colour))
         badge?.setProperties(PropertyFactory.iconOpacity(if (isStale) 0.55f else 1f))
         accuracy?.setProperties(PropertyFactory.circleRadius(accuracyRadius(lat, accuracyM)))
         val from = current
+        if (!fresh && from != null) return
         glide?.cancel()
         if (from == null) {
             set(lat, lon)
@@ -607,11 +630,29 @@ private class MarkerAnimator(private val id: String, private val colour: String,
         )
     }
 
+    private fun rippleOnce() {
+        rippleAnimator?.cancel()
+        rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1100
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                ripple?.setProperties(
+                    PropertyFactory.circleRadius(ringBase + 4f + 34f * t),
+                    PropertyFactory.circleStrokeOpacity(0.8f * (1f - t)),
+                    PropertyFactory.circleStrokeWidth(2.5f * (1f - t) + 0.5f),
+                )
+            }
+            start()
+        }
+    }
+
     fun pausePulse() = pulseAnimator.pause()
     fun resumePulse() = pulseAnimator.resume()
 
     fun release() {
         glide?.cancel()
+        rippleAnimator?.cancel()
         pulseAnimator.cancel()
     }
 
