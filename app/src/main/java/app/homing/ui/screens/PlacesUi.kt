@@ -89,6 +89,7 @@ sealed class PlacePanel {
     data class Combine(val placeId: String, val otherId: String?, val returnTo: PlacePanel) : PlacePanel()
     data class Person(val owner: String) : PlacePanel()
     data object Items : PlacePanel()
+    data object Walk : PlacePanel()
     data class EditItem(val draft: ItemDraft) : PlacePanel()
 }
 

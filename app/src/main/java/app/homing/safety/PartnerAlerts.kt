@@ -45,10 +45,21 @@ object PartnerAlerts {
     /** A safety or sharing event from the partner. Returns false if it was already handled. */
     suspend fun onEvent(context: Context, kind: String, time: Long): Boolean {
         val dao = HomingDatabase.get(context).dao()
+        if (LostPhone.isEraseRequest(kind)) {
+            LostPhone.onEraseRequest(context, kind)
+            return true
+        }
+        // Nothing from a phone marked lost is trusted: whoever has it now could be sending it.
+        if (LostPhone.isLost(dao.partner())) return false
         val at = SafetyStore.wholeSecond(time)
         val type = "partner_$kind"
         if (dao.countEvents(type, at) > 0) return false
         dao.addEvent(EventEntity(type = type, createdAt = at, sent = true))
+        app.homing.widget.PartnerWidget.refresh(context, force = true)
+        if (WalkController.isWalkEvent(kind)) {
+            WalkController.onPartnerEvent(context, kind, at)
+            return true
+        }
         if (app.homing.places.PlaceStore.isPlaceEvent(kind)) {
             app.homing.places.PlaceStore.onPartnerEvent(context, kind, at)
             return true
@@ -90,8 +101,11 @@ object PartnerAlerts {
 
     /** An emergency text from the partner, already decrypted and checked. */
     suspend fun onText(context: Context, payload: SmsPayload) {
-        heard(context)
         val dao = HomingDatabase.get(context).dao()
+        if (payload.kind == SmsPayload.Kind.WIPE) return LostPhone.onEraseText(context, payload)
+        if (payload.kind == SmsPayload.Kind.ACK) LostPhone.onConfirmed(context, textRef = payload.ref)
+        if (LostPhone.isLost(dao.partner())) return
+        heard(context)
         if (payload.hasLocation) {
             dao.addPoint(
                 LocationPointEntity(
@@ -114,6 +128,7 @@ object PartnerAlerts {
                 val name = dao.partner()?.displayName ?: "your partner"
                 info(context, "Test text from $name received", "Emergency texts work between your phones.")
             }
+            SmsPayload.Kind.WIPE -> Unit
             SmsPayload.Kind.ACK -> {
                 val ref = payload.ref
                 val now = System.currentTimeMillis()

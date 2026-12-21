@@ -52,7 +52,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Timeline: each day's visits (staying within about 75 m for 5 minutes or more) and journeys, for
   either of you, over the last 30 days. Tap a visit to see it on the map, or mark an unmarked spot.
 
-**Polish: combined places, a quieter map, pictures and items** (this branch)
+**Polish: combined places, a quieter map, pictures and items**
 - A place can be up to 8 circles, drawn as one merged outline, so odd shapes are one place. Long-press
   the map while editing to add a circle; "Combine with another place" merges two, asking which name
   and alerts to keep.
@@ -63,7 +63,16 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Items (keys, wallet…): both of you see who has what. Mark one as left and Homing asks "Got it?"
   with answer buttons when you leave that place. Left items appear on the map once zoomed in.
 
-Coming next: direct connection and Bluetooth (3, part 2), Walk me home, lost phone and widget (6).
+**Milestone 6: Walk me home, lost phone, widget** (this branch)
+- Walk me home: pick a destination and go. Your partner sees you every 20 seconds and your route as a
+  line; it ends itself when you arrive. Stop for 5 minutes and Homing asks "Are you OK?"; no answer in
+  2 minutes sends an SOS. Ending it early needs your PIN (the duress PIN starts a silent SOS).
+- Lost or stolen phone (Settings → partner): stops sending to it at once, ignores anything from it,
+  and can erase Homing on it. The erase request is signed with your key and names that phone, goes by
+  internet and by text, and the phone confirms if it can.
+- Home-screen widget: "Liv · At Home · 64% · 2 min ago", refreshed by Homing itself.
+
+Not built: direct connection and Bluetooth (3, part 2). See the pull request for why.
 
 ## The offline map
 

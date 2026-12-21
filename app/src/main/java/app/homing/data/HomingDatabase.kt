@@ -219,7 +219,7 @@ interface HomingDao {
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
         PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -322,6 +322,23 @@ abstract class HomingDatabase : RoomDatabase() {
         private const val ITEMS_SQL =
             "CREATE TABLE IF NOT EXISTS `items` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `holder` TEXT NOT NULL, `leftPlaceId` TEXT, `leftLatitude` REAL, `leftLongitude` REAL, `remind` INTEGER NOT NULL, `hasPicture` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))"
 
+        /** Version 10 adds Walk me home and erasing a lost phone. */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN wipeRequestedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN wipeOutboxId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN wipeConfirmedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN walkActive INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN walkStartedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN walkDestinationId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN walkLastMoveAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN walkCheckAskedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN partnerWalkActive INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN partnerWalkStartedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN partnerWalkDestinationId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -333,7 +350,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
         }
     }

@@ -52,6 +52,7 @@ import app.homing.safety.LastGasp
 import app.homing.safety.LostContact
 import app.homing.safety.PartnerAlerts
 import app.homing.safety.SosController
+import app.homing.safety.WalkController
 import app.homing.places.PlaceStore
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
@@ -109,7 +110,9 @@ class LocationService : Service() {
     // SOS (milestone 4): GPS every 10 seconds, shared straight away, even while sharing is paused.
     @Volatile private var sosMode = false
     @Volatile private var sosVisible = false
+    @Volatile private var walkMode = false
     private var lastHeardSaved = 0L
+    private var lastWidgetTick = 0L
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -169,17 +172,18 @@ class LocationService : Service() {
         instance = this
         scope.launch {
             HomingDatabase.get(this@LocationService).dao().partnerFlow()
-                .map { p -> p?.let { Triple(it.onionAddress, it.x25519Public.toList(), it.displayName) } }
+                .map { p -> p?.let { listOf(it.onionAddress, it.x25519Public.toList(), it.displayName, it.status) } }
                 .distinctUntilChanged()
                 .collect { restartLink() }
         }
         scope.launch {
             SafetyStore.flow(this@LocationService)
-                .map { it.sosActive to (it.sosActive && !it.sosSilent) }
+                .map { Triple(it.sosActive, it.sosActive && !it.sosSilent, it.walkActive) }
                 .distinctUntilChanged()
-                .collect { (active, visible) ->
+                .collect { (active, visible, walking) ->
                     sosMode = active
                     sosVisible = visible
+                    walkMode = walking
                     ContextCompat.getMainExecutor(this@LocationService).execute { if (_status.value.running) applyPaused(_status.value.paused) }
                 }
         }
@@ -210,6 +214,12 @@ class LocationService : Service() {
             if (!linkWorking) SosController.textUpdate(this)
         }
         LostContact.check(this, thisPhoneOffline = _torState.value != TorLink.State.READY, now = now)
+        WalkController.tick(this, now)
+        // Keeps "2 min ago" on the widget roughly right.
+        if (now - lastWidgetTick >= 5 * 60_000L) {
+            lastWidgetTick = now
+            app.homing.widget.PartnerWidget.refresh(this, force = true)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -255,7 +265,7 @@ class LocationService : Service() {
     private fun applyPaused(paused: Boolean) {
         _status.value = _status.value.copy(running = true, paused = paused, mode = policy.mode)
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(paused))
-        if (paused && !sosMode) stopUpdates() else restartUpdates()
+        if (paused && !sosMode && !walkMode) stopUpdates() else restartUpdates()
     }
 
     @SuppressLint("MissingPermission")
@@ -284,7 +294,11 @@ class LocationService : Service() {
         _status.value = _status.value.copy(mode = policy.mode)
     }
 
-    private fun currentInterval() = if (sosMode) SOS_INTERVAL_MS else policy.intervalMs()
+    private fun currentInterval() = when {
+        sosMode -> SOS_INTERVAL_MS
+        walkMode -> WalkController.INTERVAL_MS
+        else -> policy.intervalMs()
+    }
 
     @SuppressLint("MissingPermission")
     private fun requestGps(intervalMs: Long) {
@@ -327,8 +341,8 @@ class LocationService : Service() {
      */
     private fun onGpsFix(location: Location) {
         val fix = toFix(location)
-        if (sosMode) {
-            // During an SOS every reading goes straight out; there's no time to wait for a better one.
+        if (sosMode || walkMode) {
+            // During an SOS or a walk every reading goes straight out; there's no time to wait for a better one.
             accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix))
             return
         }
@@ -400,6 +414,7 @@ class LocationService : Service() {
                 )
                 peerLink?.kick()
             }
+            if (walkMode) runCatching { WalkController.onMyFix(this@LocationService, point) }
             // Arrived at or left a marked place? (Sent after the position, so it arrives in that order.)
             runCatching { PlaceStore.onMyFix(this@LocationService, point) }
             val now = System.currentTimeMillis()
@@ -518,8 +533,20 @@ class LocationService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_homing)
-            .setContentTitle(if (paused) "Location sharing paused" else "Sharing your location")
-            .setContentText(if (paused) "Tap Resume to start again." else "Only with your partner, end-to-end encrypted.")
+            .setContentTitle(
+                when {
+                    walkMode -> "Walk me home is on"
+                    paused -> "Location sharing paused"
+                    else -> "Sharing your location"
+                },
+            )
+            .setContentText(
+                when {
+                    walkMode -> "Sharing every 20 seconds until you arrive. Open Homing to end it."
+                    paused -> "Tap Resume to start again."
+                    else -> "Only with your partner, end-to-end encrypted."
+                },
+            )
             .setColor(0xFFF0388F.toInt())
             .setOngoing(true)
             .setSilent(true)

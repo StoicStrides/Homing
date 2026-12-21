@@ -45,6 +45,9 @@ data class SmsPayload(
 
         /** A test from Settings, to check texts get through. */
         TEST(7),
+
+        /** Erase Homing on the receiving phone: the partner marked it lost or stolen. */
+        WIPE(8),
         ;
 
         companion object {

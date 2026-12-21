@@ -36,7 +36,9 @@ object LostContact {
         val partner = dao.partner()?.takeIf { it.status == PartnerEntity.STATUS_ACTIVE } ?: return
         val state = SafetyStore.get(context)
         val paused = dao.latestEventOfTypes(listOf("partner_paused", "partner_resumed"))?.type == "partner_paused"
-        when (decide(now, state.partnerLastHeardAt, state.lostContactAlertedAt, state.lostContactMinutes, paused, state.partnerSosActive)) {
+        // During the partner's SOS or walk, a shorter silence is worth an alert.
+        val urgent = state.partnerSosActive || state.partnerWalkActive
+        when (decide(now, state.partnerLastHeardAt, state.lostContactAlertedAt, state.lostContactMinutes, paused, urgent)) {
             Decision.ALERT -> {
                 SafetyStore.update(context) { it.copy(lostContactAlertedAt = now) }
                 PartnerAlerts.lostContact(context, partner.displayName, (now - state.partnerLastHeardAt) / 60_000, thisPhoneOffline)
