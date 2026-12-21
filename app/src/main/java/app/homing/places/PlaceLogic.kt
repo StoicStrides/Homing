@@ -32,8 +32,15 @@ data class Zone(val id: String, val name: String, val circles: List<Circle>) {
         circles.minOf { LocationPolicy.distanceM(latitude, longitude, it.latitude, it.longitude) - it.radiusM }
 }
 
-/** One recorded position. */
-data class Fix(val time: Long, val latitude: Double, val longitude: Double, val accuracyM: Float)
+/** One recorded position. [corrected]: moved by a timeline correction. */
+data class Fix(val time: Long, val latitude: Double, val longitude: Double, val accuracyM: Float, val corrected: Boolean = false)
+
+/**
+ * A fix to the timeline made by the person whose timeline it is: between [start] and [end] they were
+ * at [zone], or, with no zone, the recorded positions were wrong and are left out. Recorded positions
+ * are never changed; corrections are applied on top and can be removed.
+ */
+data class Correction(val start: Long, val end: Long, val zone: Zone?)
 
 /**
  * Arriving at and leaving marked places. Leaving needs the position to be clearly outside (the radius
@@ -42,6 +49,28 @@ data class Fix(val time: Long, val latitude: Double, val longitude: Double, val 
 object GeoFence {
     /** Fixes less accurate than this are ignored for places. */
     const val MAX_ACCURACY_M = 150f
+
+    /** Beyond this far outside a place, leaving counts straight away. */
+    const val CLEARLY_GONE_M = 300.0
+
+    /** Otherwise leaving needs fixes outside for this long, so a stray fix indoors isn't a departure. */
+    const val CONFIRM_LEAVE_MS = 90_000L
+
+    /** The result of [decide]: the place now, and since when the person has seemed to be outside it. */
+    data class Decision(val placeId: String?, val outsideSince: Long?)
+
+    /**
+     * Like [step], but a departure needs confirming: either a fix clearly away, or fixes outside for
+     * [CONFIRM_LEAVE_MS]. Pass back the [Decision.outsideSince] from the previous call.
+     */
+    fun decide(currentId: String?, fix: Fix, zones: List<Zone>, outsideSince: Long?): Decision {
+        val next = step(currentId, fix, zones)
+        val current = zones.firstOrNull { it.id == currentId }
+        if (current == null || next == currentId || fix.accuracyM > MAX_ACCURACY_M) return Decision(next, null)
+        val since = outsideSince ?: fix.time
+        val far = current.edgeDistance(fix.latitude, fix.longitude) > CLEARLY_GONE_M
+        return if (far || fix.time - since >= CONFIRM_LEAVE_MS) Decision(next, null) else Decision(currentId, since)
+    }
 
     /** Returns the place this fix puts the person in, starting from [currentId] (null: not at a place). */
     fun step(currentId: String?, fix: Fix, zones: List<Zone>): String? {
@@ -72,6 +101,8 @@ sealed class TimelineEntry {
         val longitude: Double,
         val zone: Zone?,
         val ongoing: Boolean,
+        /** Includes positions moved by a correction. */
+        val corrected: Boolean = false,
     ) : TimelineEntry()
 
     data class Journey(override val start: Long, override val end: Long, val distanceM: Double) : TimelineEntry()
@@ -89,8 +120,8 @@ object Timeline {
     /** Journeys shorter than this between two visits at the same spot are folded into one visit. */
     const val MERGE_GAP_MS = 10 * 60_000L
 
-    fun build(fixes: List<Fix>, zones: List<Zone>): List<TimelineEntry> {
-        val points = fixes.filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time }
+    fun build(fixes: List<Fix>, zones: List<Zone>, corrections: List<Correction> = emptyList()): List<TimelineEntry> {
+        val points = applyCorrections(fixes, corrections).filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time }
         if (points.isEmpty()) return emptyList()
 
         // Find the stays: runs of points that keep within STAY_RADIUS_M of their running centre.
@@ -115,18 +146,25 @@ object Timeline {
             }
         }
 
-        // Fold together stays at the same spot separated only by a brief wander.
+        fun zoneAt(lat: Double, lon: Double) = zones
+            .map { it to it.edgeDistance(lat, lon) }
+            .filter { (_, d) -> d <= 25 }
+            .minByOrNull { it.second }?.first
+
+        // Fold together stays at the same spot separated only by a brief wander, and stays at the same
+        // place where everything in between was corrected to that place.
         val merged = mutableListOf<Stay>()
         for (stay in stays) {
             val last = merged.lastOrNull()
-            if (last != null &&
+            val brief = last != null &&
                 points[stay.from].time - points[last.to].time <= MERGE_GAP_MS &&
                 LocationPolicy.distanceM(last.lat, last.lon, stay.lat, stay.lon) <= STAY_RADIUS_M
-            ) {
-                merged[merged.lastIndex] = last.copy(to = stay.to)
-            } else {
-                merged += stay
+            val correctedBetween = last != null && run {
+                val zone = zoneAt(stay.lat, stay.lon)
+                zone != null && zone == zoneAt(last.lat, last.lon) &&
+                    (last.to + 1 until stay.from).all { points[it].corrected }
             }
+            if (brief || correctedBetween) merged[merged.lastIndex] = last!!.copy(to = stay.to) else merged += stay
         }
 
         val entries = mutableListOf<TimelineEntry>()
@@ -141,17 +179,55 @@ object Timeline {
         var cursor = 0
         for (stay in merged) {
             journey(cursor, stay.from)
-            val zone = zones
-                .map { it to it.edgeDistance(stay.lat, stay.lon) }
-                .filter { (_, d) -> d <= 25 }
-                .minByOrNull { it.second }?.first
+            val zone = zoneAt(stay.lat, stay.lon)
             entries += TimelineEntry.Visit(
                 points[stay.from].time, points[stay.to].time, stay.lat, stay.lon, zone,
                 ongoing = stay.to == points.lastIndex,
+                corrected = (stay.from..stay.to).any { points[it].corrected },
             )
             cursor = stay.to
         }
         journey(cursor, points.lastIndex)
         return entries
+    }
+
+    /** Positions with corrections applied: moved to the corrected place, or left out. */
+    fun applyCorrections(fixes: List<Fix>, corrections: List<Correction>): List<Fix> {
+        if (corrections.isEmpty()) return fixes
+        return fixes.mapNotNull { fix ->
+            val c = corrections.lastOrNull { fix.time in it.start..it.end } ?: return@mapNotNull fix
+            val zone = c.zone ?: return@mapNotNull null
+            val circle = zone.circles.minBy { LocationPolicy.distanceM(fix.latitude, fix.longitude, it.latitude, it.longitude) }
+            fix.copy(latitude = circle.latitude, longitude = circle.longitude, accuracyM = 5f, corrected = true)
+        }
+    }
+
+    /**
+     * The span a correction of [entries][index] (a visit) to [zone] should cover. If the visits either
+     * side were already at that place, it stretches over the journeys to them, so
+     * Home → somewhere → Home becomes one stay at Home.
+     */
+    fun correctionSpan(entries: List<TimelineEntry>, index: Int, zone: Zone?): Pair<Long, Long> {
+        val visit = entries[index]
+        fun neighbour(step: Int): TimelineEntry.Visit? {
+            var i = index + step
+            while (i in entries.indices) {
+                val e = entries[i]
+                if (e is TimelineEntry.Visit) return e
+                i += step
+            }
+            return null
+        }
+        val target = zone?.id
+        val before = neighbour(-1)?.takeIf { target != null && it.zone?.id == target }
+        val after = neighbour(1)?.takeIf { target != null && it.zone?.id == target }
+        return (before?.end ?: visit.start) to (after?.start ?: visit.end)
+    }
+
+    /** "Didn't happen" between two visits to the same place means being at that place all along. */
+    fun placeForRemoval(entries: List<TimelineEntry>, index: Int): Zone? {
+        val before = entries.subList(0, index).lastOrNull { it is TimelineEntry.Visit } as TimelineEntry.Visit?
+        val after = entries.subList(index + 1, entries.size).firstOrNull { it is TimelineEntry.Visit } as TimelineEntry.Visit?
+        return before?.zone?.takeIf { it.id == after?.zone?.id }
     }
 }

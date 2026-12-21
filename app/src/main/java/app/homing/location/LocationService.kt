@@ -111,6 +111,9 @@ class LocationService : Service() {
     @Volatile private var sosMode = false
     @Volatile private var sosVisible = false
     @Volatile private var walkMode = false
+
+    /** "Update now" was pressed: the next stored fix goes straight out, and the result is reported. */
+    @Volatile private var manualUpdate = false
     private var lastHeardSaved = 0L
     private var lastWidgetTick = 0L
 
@@ -237,6 +240,7 @@ class LocationService : Service() {
         )
         Watchdog.schedule(this)
         when (intent?.action) {
+            ACTION_UPDATE_NOW -> updateNow()
             ACTION_PAUSE, ACTION_RESUME -> {
                 scope.launch {
                     savePaused(paused)
@@ -355,7 +359,22 @@ class LocationService : Service() {
         if (fix.accuracyM <= GOOD_ACCURACY_M) endRefining(keepBest = true)
     }
 
-    private fun startRefining(first: Fix) {
+    /** Takes a fresh GPS reading straight away, whatever the timers say, and sends it. */
+    private fun updateNow() {
+        if (_status.value.paused && !sosMode && !walkMode) {
+            _manual.value = ManualUpdate.Paused
+            return
+        }
+        if (!gpsAvailable || !listening) {
+            _manual.value = ManualUpdate.Failed("GPS isn't available. Check Homing has precise location.")
+            return
+        }
+        manualUpdate = true
+        _manual.value = ManualUpdate.Locating(System.currentTimeMillis())
+        if (!refining) startRefining(null)
+    }
+
+    private fun startRefining(first: Fix?) {
         refining = true
         bestInWindow = first
         if (!wakeLock.isHeld) wakeLock.acquire(REFINE_WINDOW_MS + 5_000)
@@ -372,6 +391,10 @@ class LocationService : Service() {
         if (gpsAvailable && listening) requestGps(currentInterval())
         if (wakeLock.isHeld) wakeLock.release()
         if (keepBest && best != null) accept(best, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(best))
+        if (manualUpdate && best == null) {
+            manualUpdate = false
+            _manual.value = ManualUpdate.Failed("No GPS signal in 30 seconds. Try near a window or outside.")
+        }
     }
 
     /** Fixes worked out for other apps. Ignores GPS fixes while Homing's own GPS is running, to avoid duplicates. */
@@ -402,6 +425,11 @@ class LocationService : Service() {
                 batteryPercent = battery, source = source,
             )
             dao.addPoint(point)
+            if (manualUpdate) {
+                manualUpdate = false
+                _manual.value = ManualUpdate.Done(point.time, point.accuracyM)
+                kickLink()
+            }
             if (partnerReady) {
                 dao.addOutbox(
                     OutboxEntity(
@@ -426,6 +454,7 @@ class LocationService : Service() {
                 dao.deleteOutboxBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteReceivedBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteEventsBefore(now - days * 24L * 60 * 60_000L)
+                dao.deleteCorrectionsBefore(now - days * 24L * 60 * 60_000L)
             }
         }
         if (modeChanged) restartUpdates()
@@ -571,10 +600,26 @@ class LocationService : Service() {
         super.onDestroy()
     }
 
+    /** The state of an "Update now" request, for the screen. */
+    sealed class ManualUpdate {
+        data object Idle : ManualUpdate()
+        data class Locating(val since: Long) : ManualUpdate()
+        data class Done(val at: Long, val accuracyM: Float) : ManualUpdate()
+        data class Failed(val reason: String) : ManualUpdate()
+        data object Paused : ManualUpdate()
+    }
+
     companion object {
+        private val _manual = MutableStateFlow<ManualUpdate>(ManualUpdate.Idle)
+        val manual: StateFlow<ManualUpdate> = _manual
+
+        /** Asks for a fresh fix now (see [updateNow]). */
+        fun updateNow(context: Context) = start(context, ACTION_UPDATE_NOW)
+
         private const val CHANNEL_ID = "sharing"
         private const val NOTIFICATION_ID = 1
         const val ACTION_PAUSE = "app.homing.PAUSE"
+        const val ACTION_UPDATE_NOW = "app.homing.UPDATE_NOW"
         const val ACTION_RESUME = "app.homing.RESUME"
         const val EXTRA_REASON = "reason"
         const val REASON_WATCHDOG = "watchdog"

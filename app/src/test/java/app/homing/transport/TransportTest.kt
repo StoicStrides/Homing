@@ -59,6 +59,8 @@ class WireMessageTest {
             WireMessage.Picture(13, "avatar", 1_766_000_500_000, ByteArray(30_000) { it.toByte() }),
             WireMessage.Item(14, "keys", "House keys", "🔑", WireMessage.HOLDER_SENDER, "", Double.NaN, Double.NaN, true, false, 1_766_000_600_000, false),
             WireMessage.Item(15, "bike", "Bike lock", "🚲", WireMessage.HOLDER_NONE, "home", 51.5, -0.12, false, true, 1_766_000_700_000, false),
+            WireMessage.Correction(16, "c1", 1_766_000_000_000, 1_766_000_600_000, "home", 1_766_000_700_000, false),
+            WireMessage.Correction(17, "c2", 1_766_000_000_000, 1_766_000_600_000, "", 1_766_000_800_000, true),
             WireMessage.Ping,
             WireMessage.Pong,
         )

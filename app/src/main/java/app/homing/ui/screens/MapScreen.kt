@@ -1,5 +1,8 @@
 package app.homing.ui.screens
 
+import app.homing.location.LocationPolicy
+import app.homing.safety.SosController
+import app.homing.safety.WalkController
 import app.homing.data.SafetyStore
 import app.homing.data.HomingDatabase
 import android.graphics.Bitmap
@@ -211,7 +214,17 @@ fun MapScreen(
                 },
                 onTap = { lat, lon ->
                     val current = panel
-                    if (current is PlacePanel.Edit) panel = current.copy(draft = current.draft.selectAt(lat, lon))
+                    when {
+                        current is PlacePanel.Edit -> panel = current.copy(draft = current.draft.selectAt(lat, lon))
+                        current == PlacePanel.None || current is PlacePanel.Spot -> {
+                            // A tap on a marked place, or anywhere else: what can be done there.
+                            val hit = places
+                                .map { it to PlaceStore.zoneOf(it).edgeDistance(lat, lon) }
+                                .filter { (_, d) -> d <= 0 }
+                                .minByOrNull { it.second }?.first
+                            panel = PlacePanel.Spot(lat, lon, hit?.id)
+                        }
+                    }
                 },
                 onPersonTap = { owner -> if (draft == null) panel = PlacePanel.Person(owner) },
                 onGesture = { dragging = it },
@@ -260,6 +273,10 @@ fun MapScreen(
                                 listOf(
                                     "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
                                     "Walk me home" to { panel = PlacePanel.Walk },
+                                    "Update my location" to {
+                                        LocationService.updateNow(context)
+                                        panel = PlacePanel.Person(LocationPointEntity.OWNER_ME)
+                                    },
                                     "Timeline" to { panel = PlacePanel.Timeline },
                                     "Places" to { panel = PlacePanel.Places },
                                     "Items" to { panel = PlacePanel.Items },
@@ -337,6 +354,27 @@ fun MapScreen(
                             onCancel = { panel = combining.returnTo },
                         )
                     }
+                }
+                is PlacePanel.Spot -> {
+                    val place = places.firstOrNull { it.id == current.placeId }
+                    val here = if (place == null) emptyList() else buildList {
+                        if (placeOf(LocationPointEntity.OWNER_ME)?.placeId == place.id) add("You're here")
+                        if (placeOf(LocationPointEntity.OWNER_PARTNER)?.placeId == place.id) add("${partner.displayName} is here")
+                    }
+                    SpotSheet(
+                        current.latitude, current.longitude, place, here,
+                        distanceFromMeM = me?.let { LocationPolicy.distanceM(it.latitude, it.longitude, current.latitude, current.longitude) },
+                        walkActive = safety?.walkActive == true,
+                        onWalk = {
+                            val destination = place?.id ?: WalkController.spotDestination(current.latitude, current.longitude)
+                            scope.launch { SosController.run { WalkController.start(app, destination) } }
+                            panel = PlacePanel.Walk
+                        },
+                        onOpenWalk = { panel = PlacePanel.Walk },
+                        onEditPlace = { panel = PlacePanel.Edit(PlaceDraft.of(it), returnTo = PlacePanel.None) },
+                        onMarkPlace = { panel = PlacePanel.Edit(PlaceDraft.new(current.latitude, current.longitude), returnTo = PlacePanel.None) },
+                        onClose = { panel = PlacePanel.None },
+                    )
                 }
                 PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName) { panel = PlacePanel.None } }
                 PlacePanel.Items -> ItemsSheet(
@@ -515,6 +553,23 @@ private fun PersonSheet(
                 }
             }
             point?.let { QuietButton("Show on map", { onShowOnMap(it) }, color = HomingColors.Blush) }
+            if (isMe) {
+                val manual by LocationService.manual.collectAsState()
+                GradientButton(
+                    if (manual is LocationService.ManualUpdate.Locating) "Finding you…" else "Update my location now",
+                    { LocationService.updateNow(context) },
+                    Modifier.fillMaxWidth(),
+                    enabled = manual !is LocationService.ManualUpdate.Locating,
+                )
+                val line = when (val m = manual) {
+                    is LocationService.ManualUpdate.Locating -> "Taking a fresh GPS reading. Usually a few seconds outdoors."
+                    is LocationService.ManualUpdate.Done -> "Sent to ${partner.displayName} at ${clockTime(m.at)} (within ${m.accuracyM.toInt()} m)."
+                    is LocationService.ManualUpdate.Failed -> m.reason
+                    LocationService.ManualUpdate.Paused -> "Sharing is paused. Resume it to send your location."
+                    LocationService.ManualUpdate.Idle -> null
+                }
+                line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 6.dp)) }
+            }
             Spacer(Modifier.height(10.dp))
             Text(if (isMe) "With you" else "With ${partner.displayName}", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))

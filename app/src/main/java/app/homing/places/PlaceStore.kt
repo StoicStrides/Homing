@@ -40,6 +40,9 @@ object PlaceStore {
     const val DEFAULT_RADIUS_M = 100
 
     private val lock = Mutex()
+
+    /** When this phone first seemed to be outside its current place, while that's being confirmed. */
+    @Volatile private var outsideSince: Long? = null
     private const val CHANNEL = "partner_places"
 
     fun isPlaceEvent(kind: String) = listOf(ARRIVE, LEAVE, AT, AWAY).any { kind.startsWith(it) }
@@ -152,7 +155,9 @@ object PlaceStore {
         val dao = HomingDatabase.get(context).dao()
         val zones = dao.places().map(::zoneOf)
         val current = dao.presence(LocationPointEntity.OWNER_ME)?.placeId?.takeIf { id -> zones.any { it.id == id } }
-        val next = GeoFence.step(current, fix, zones)
+        val decision = if (silent) GeoFence.Decision(GeoFence.step(current, fix, zones), null) else GeoFence.decide(current, fix, zones, outsideSince)
+        outsideSince = decision.outsideSince
+        val next = decision.placeId
         if (next == current) return
         dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_ME, next, fix.time))
         val time = fix.time / 1000 * 1000

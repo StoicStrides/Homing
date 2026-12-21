@@ -49,6 +49,11 @@ class DbPeerStore(
         app.homing.items.ItemStore.onRemotePicture(context, message)
     }
 
+    override suspend fun onCorrection(message: WireMessage.Correction) {
+        if (lost()) return
+        app.homing.places.CorrectionStore.onRemote(context, message)
+    }
+
     override suspend fun onItem(message: WireMessage.Item) {
         if (lost()) return
         app.homing.items.ItemStore.onRemoteItem(context, message)

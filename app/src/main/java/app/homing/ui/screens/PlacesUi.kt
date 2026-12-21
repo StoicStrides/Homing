@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -62,6 +64,7 @@ import app.homing.data.LocationPointEntity
 import app.homing.data.PlaceEntity
 import app.homing.data.PresenceEntity
 import app.homing.places.Circle
+import app.homing.places.CorrectionStore
 import app.homing.places.Fix
 import app.homing.places.PlaceStore
 import app.homing.places.Timeline
@@ -90,6 +93,7 @@ sealed class PlacePanel {
     data class Person(val owner: String) : PlacePanel()
     data object Items : PlacePanel()
     data object Walk : PlacePanel()
+    data class Spot(val latitude: Double, val longitude: Double, val placeId: String?) : PlacePanel()
     data class EditItem(val draft: ItemDraft) : PlacePanel()
 }
 
@@ -320,7 +324,10 @@ fun TimelineSheet(
     val context = LocalContext.current
     var owner by rememberSaveable { mutableStateOf(LocationPointEntity.OWNER_PARTNER) }
     var daysAgo by rememberSaveable { mutableIntStateOf(0) }
-    val entries by produceState<List<TimelineEntry>?>(null, owner, daysAgo, places) {
+    var refresh by remember { mutableIntStateOf(0) }
+    var fixing by remember { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
+    val entries by produceState<List<TimelineEntry>?>(null, owner, daysAgo, places, refresh) {
         value = null
         value = withContext(Dispatchers.IO) {
             val zone = ZoneId.systemDefault()
@@ -329,7 +336,19 @@ fun TimelineSheet(
             val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val fixes = HomingDatabase.get(context).dao().pointsBetween(owner, from, to)
                 .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM) }
-            Timeline.build(fixes, places.map(PlaceStore::zoneOf))
+            val zones = places.map(PlaceStore::zoneOf)
+            Timeline.build(fixes, zones, CorrectionStore.forDay(context, owner, from, to, zones))
+        }
+    }
+    val app = context.applicationContext
+    fun correct(list: List<TimelineEntry>, index: Int, place: PlaceEntity?) {
+        // "Didn't happen" between two visits to the same place means being there all along.
+        val zone = place?.let(PlaceStore::zoneOf) ?: Timeline.placeForRemoval(list, index)
+        val (start, end) = Timeline.correctionSpan(list, index, zone)
+        fixing = null
+        scope.launch {
+            CorrectionStore.add(app, start, end, zone?.id)
+            refresh++
         }
     }
     MapSheet("Timeline", onClose, Modifier.fillMaxHeight(0.62f)) {
@@ -350,7 +369,21 @@ fun TimelineSheet(
                 itemsIndexed(list, key = { i, e -> "$owner-$daysAgo-$i-${e.start}" }) { index, entry ->
                     Appear(index) {
                         when (entry) {
-                            is TimelineEntry.Visit -> VisitRow(entry, live = daysAgo == 0, onFocus, onMarkPlace)
+                            is TimelineEntry.Visit -> Column {
+                                VisitRow(
+                                    entry, live = daysAgo == 0, onFocus, onMarkPlace,
+                                    canFix = owner == LocationPointEntity.OWNER_ME,
+                                    onFix = { fixing = if (fixing == index) null else index },
+                                    onUndo = { scope.launch { CorrectionStore.undo(app, entry.start, entry.end); refresh++ } },
+                                )
+                                if (fixing == index) {
+                                    FixChooser(
+                                        places,
+                                        onPlace = { correct(list, index, it) },
+                                        onNotThere = { correct(list, index, null) },
+                                    )
+                                }
+                            }
                             is TimelineEntry.Journey -> JourneyRow(entry)
                         }
                     }
@@ -361,7 +394,15 @@ fun TimelineSheet(
 }
 
 @Composable
-private fun VisitRow(visit: TimelineEntry.Visit, live: Boolean, onFocus: (Double, Double) -> Unit, onMarkPlace: (Double, Double) -> Unit) {
+private fun VisitRow(
+    visit: TimelineEntry.Visit,
+    live: Boolean,
+    onFocus: (Double, Double) -> Unit,
+    onMarkPlace: (Double, Double) -> Unit,
+    canFix: Boolean,
+    onFix: () -> Unit,
+    onUndo: () -> Unit,
+) {
     val ongoing = visit.ongoing && live
     val minutes = ((if (ongoing) System.currentTimeMillis() else visit.end) - visit.start) / 60_000
     Row(
@@ -376,11 +417,29 @@ private fun VisitRow(visit: TimelineEntry.Visit, live: Boolean, onFocus: (Double
         Column(Modifier.weight(1f)) {
             Text(visit.zone?.name ?: "Unmarked spot", style = MaterialTheme.typography.titleMedium)
             Text(
-                (if (ongoing) "Since ${clock(visit.start)}" else "${clock(visit.start)} – ${clock(visit.end)}") + " · " + length(minutes),
+                (if (ongoing) "Since ${clock(visit.start)}" else "${clock(visit.start)} – ${clock(visit.end)}") + " · " + length(minutes) +
+                    if (visit.corrected) " · corrected" else "",
                 style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
             )
         }
-        if (visit.zone == null) QuietButton("Mark", { onMarkPlace(visit.latitude, visit.longitude) }, color = HomingColors.Blush)
+        when {
+            canFix && visit.corrected -> QuietButton("Undo", onUndo, color = HomingColors.Blush)
+            canFix -> QuietButton("Fix", onFix, color = HomingColors.Blush)
+            visit.zone == null -> QuietButton("Mark", { onMarkPlace(visit.latitude, visit.longitude) }, color = HomingColors.Blush)
+        }
+    }
+}
+
+/** "Where were you really?": one of your places, or "Didn't happen" (GPS error). */
+@Composable
+private fun FixChooser(places: List<PlaceEntity>, onPlace: (PlaceEntity) -> Unit, onNotThere: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 28.dp, bottom = 10.dp)) {
+        Text("Where were you really?", style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
+        Spacer(Modifier.height(6.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(places, key = { _, p -> p.id }) { _, place -> Chip("At ${place.name}", false) { onPlace(place) } }
+            item { Chip("Didn't happen", false, onNotThere) }
+        }
     }
 }
 

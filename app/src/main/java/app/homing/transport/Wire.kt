@@ -71,6 +71,17 @@ sealed class WireMessage {
         val deleted: Boolean,
     ) : WireMessage()
 
+    /** A correction to the sender's own timeline. Empty [placeId]: those positions were wrong. */
+    data class Correction(
+        val id: Long,
+        val correctionId: String,
+        val start: Long,
+        val end: Long,
+        val placeId: String,
+        val updatedAt: Long,
+        val deleted: Boolean,
+    ) : WireMessage()
+
     data object Ping : WireMessage()
     data object Pong : WireMessage()
 
@@ -112,6 +123,10 @@ sealed class WireMessage {
                     out.writeByte(holder); out.writeUTF(leftPlaceId); out.writeDouble(leftLatitude); out.writeDouble(leftLongitude)
                     out.writeBoolean(remind); out.writeBoolean(hasPicture); out.writeLong(updatedAt); out.writeBoolean(deleted)
                 }
+                is Correction -> {
+                    out.writeByte(TYPE_CORRECTION); out.writeLong(id); out.writeUTF(correctionId); out.writeLong(start); out.writeLong(end)
+                    out.writeUTF(placeId); out.writeLong(updatedAt); out.writeBoolean(deleted)
+                }
                 Ping -> out.writeByte(TYPE_PING)
                 Pong -> out.writeByte(TYPE_PONG)
                 is Unknown -> throw IllegalArgumentException("Can't send an unknown message")
@@ -129,6 +144,7 @@ sealed class WireMessage {
         private const val TYPE_PLACE = 6
         private const val TYPE_PICTURE = 7
         private const val TYPE_ITEM = 8
+        private const val TYPE_CORRECTION = 9
         const val MAX_PICTURE_BYTES = 48_000
         const val HOLDER_NONE = 0
         const val HOLDER_SENDER = 1
@@ -156,6 +172,10 @@ sealed class WireMessage {
                     require(size in 0..MAX_PICTURE_BYTES) { "Picture too large" }
                     Picture(id, key, updatedAt, ByteArray(size).also { input.readFully(it) })
                 }
+                TYPE_CORRECTION -> Correction(
+                    id = input.readLong(), correctionId = input.readUTF(), start = input.readLong(), end = input.readLong(),
+                    placeId = input.readUTF(), updatedAt = input.readLong(), deleted = input.readBoolean(),
+                )
                 TYPE_ITEM -> Item(
                     id = input.readLong(), itemId = input.readUTF(), name = input.readUTF(), emoji = input.readUTF(),
                     holder = input.readUnsignedByte(), leftPlaceId = input.readUTF(),

@@ -307,5 +307,6 @@ class HomingRepository(
         dao.clearPresence()
         dao.clearPictures()
         dao.clearItems()
+        dao.clearCorrections()
     }
 }
