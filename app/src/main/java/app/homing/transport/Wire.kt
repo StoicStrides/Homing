@@ -27,6 +27,21 @@ sealed class WireMessage {
     /** A safety event such as a duress unlock. */
     data class Event(val id: Long, val time: Long, val kind: String) : WireMessage()
 
+    /**
+     * A marked place, created, edited or deleted on either phone. The newest edit wins
+     * ([updatedAt]); deletions are kept as [deleted] records so they reach the other phone too.
+     */
+    data class Place(
+        val id: Long,
+        val placeId: String,
+        val name: String,
+        val latitude: Double,
+        val longitude: Double,
+        val radiusM: Int,
+        val updatedAt: Long,
+        val deleted: Boolean,
+    ) : WireMessage()
+
     data object Ping : WireMessage()
     data object Pong : WireMessage()
 
@@ -51,6 +66,11 @@ sealed class WireMessage {
                 is Event -> {
                     out.writeByte(TYPE_EVENT); out.writeLong(id); out.writeLong(time); out.writeUTF(kind)
                 }
+                is Place -> {
+                    out.writeByte(TYPE_PLACE); out.writeLong(id); out.writeUTF(placeId); out.writeUTF(name)
+                    out.writeDouble(latitude); out.writeDouble(longitude); out.writeInt(radiusM)
+                    out.writeLong(updatedAt); out.writeBoolean(deleted)
+                }
                 Ping -> out.writeByte(TYPE_PING)
                 Pong -> out.writeByte(TYPE_PONG)
                 is Unknown -> throw IllegalArgumentException("Can't send an unknown message")
@@ -65,6 +85,7 @@ sealed class WireMessage {
         private const val TYPE_EVENT = 3
         private const val TYPE_PING = 4
         private const val TYPE_PONG = 5
+        private const val TYPE_PLACE = 6
         const val MAX_ACK_IDS = 1000
 
         fun decode(bytes: ByteArray): WireMessage {
@@ -80,6 +101,11 @@ sealed class WireMessage {
                 TYPE_EVENT -> Event(input.readLong(), input.readLong(), input.readUTF())
                 TYPE_PING -> Ping
                 TYPE_PONG -> Pong
+                TYPE_PLACE -> Place(
+                    id = input.readLong(), placeId = input.readUTF(), name = input.readUTF(),
+                    latitude = input.readDouble(), longitude = input.readDouble(), radiusM = input.readInt(),
+                    updatedAt = input.readLong(), deleted = input.readBoolean(),
+                )
                 else -> Unknown(type)
             }
         }

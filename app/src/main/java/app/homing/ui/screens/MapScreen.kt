@@ -1,5 +1,17 @@
 package app.homing.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import app.homing.places.PlaceStore
+import app.homing.map.MapFocus
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -103,9 +115,29 @@ fun MapScreen(
     unlockedWithDuress: Boolean = false,
 ) {
     var recenter by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val places by remember { PlaceStore.placesFlow(context.applicationContext) }.collectAsState(initial = emptyList())
+    val presence by remember { PlaceStore.presenceFlow(context.applicationContext) }.collectAsState(initial = emptyList())
+    var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
+    var focus by remember { mutableStateOf<MapFocus?>(null) }
+    BackHandler(panel != PlacePanel.None) {
+        panel = (panel as? PlacePanel.Edit)?.returnTo ?: PlacePanel.None
+    }
+    val draft = (panel as? PlacePanel.Edit)?.draft
+    val shownPlaces = if (draft != null) places.filter { it.id != draft.id } + draft.preview() else places
+    fun placeName(owner: String) = presence.firstOrNull { it.owner == owner }?.placeId?.let { id -> places.firstOrNull { it.id == id }?.name }
     Box(Modifier.fillMaxSize()) {
         if (mapInfo != null) {
-            HomingMap(mapFile, mapInfo, me, partnerPoint, partner.displayName, recenter, Modifier.fillMaxSize())
+            HomingMap(
+                mapFile, mapInfo, me, partnerPoint, partner.displayName, recenter, Modifier.fillMaxSize(),
+                places = shownPlaces,
+                occupied = presence.mapNotNull { it.placeId }.toSet(),
+                focus = focus,
+                onLongPress = { lat, lon ->
+                    if (draft == null) panel = PlacePanel.Edit(PlaceDraft(null, "", lat, lon), returnTo = PlacePanel.None)
+                },
+            )
         } else {
             AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
@@ -122,20 +154,94 @@ fun MapScreen(
             Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 76.dp),
         )
 
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                SosMapButton()
-                Spacer(Modifier.weight(1f))
-                if (mapInfo != null) RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
-            }
-            val context = LocalContext.current
-            when {
-                sharing?.enabled != true || !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context)) ->
-                    SharingSetupCard(onEnableSharing)
-                OnionKeys.parse(partner.onionAddress) == null -> ConnectPhonesCard(partner, myCode, onScanPartner)
-                else -> StatusPanel(partner, me, partnerPoint, partnerPaused, link, torState, status, onPauseChange)
+        AnimatedContent(
+            targetState = panel,
+            contentKey = { it::class },
+            transitionSpec = {
+                (slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn()) togetherWith
+                    (slideOutVertically { it / 3 } + fadeOut())
+            },
+            modifier = Modifier.align(Alignment.BottomCenter),
+            label = "bottom",
+        ) { current ->
+            when (current) {
+                PlacePanel.None -> Column(Modifier.navigationBarsPadding().padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SosMapButton()
+                        Spacer(Modifier.width(10.dp))
+                        MapPill("Timeline") { panel = PlacePanel.Timeline }
+                        Spacer(Modifier.width(8.dp))
+                        MapPill("Places") { panel = PlacePanel.Places }
+                        Spacer(Modifier.weight(1f))
+                        if (mapInfo != null) RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
+                    }
+                    when {
+                        sharing?.enabled != true || !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context)) ->
+                            SharingSetupCard(onEnableSharing)
+                        OnionKeys.parse(partner.onionAddress) == null -> ConnectPhonesCard(partner, myCode, onScanPartner)
+                        else -> StatusPanel(
+                            partner, me, partnerPoint, partnerPaused, link, torState, status, onPauseChange,
+                            myPlace = placeName(LocationPointEntity.OWNER_ME),
+                            partnerPlace = placeName(LocationPointEntity.OWNER_PARTNER),
+                        )
+                    }
+                }
+                PlacePanel.Places -> PlacesSheet(
+                    places, presence, partner.displayName,
+                    onEdit = { place ->
+                        focus = MapFocus(place.latitude, place.longitude)
+                        panel = PlacePanel.Edit(PlaceDraft.of(place), returnTo = PlacePanel.Places)
+                    },
+                    onClose = { panel = PlacePanel.None },
+                )
+                PlacePanel.Timeline -> TimelineSheet(
+                    partner.displayName, places,
+                    onFocus = { lat, lon -> focus = MapFocus(lat, lon) },
+                    onMarkPlace = { lat, lon ->
+                        focus = MapFocus(lat, lon)
+                        panel = PlacePanel.Edit(PlaceDraft(null, "", lat, lon), returnTo = PlacePanel.Timeline)
+                    },
+                    onClose = { panel = PlacePanel.None },
+                )
+                is PlacePanel.Edit -> {
+                    val editing = (panel as? PlacePanel.Edit) ?: current
+                    PlaceEditorSheet(
+                        editing.draft, partner.displayName,
+                        onChange = { panel = editing.copy(draft = it) },
+                        onSave = {
+                            val d = editing.draft
+                            scope.launch {
+                                PlaceStore.save(context.applicationContext, d.id, d.name, d.latitude, d.longitude, d.radiusM, d.notifyArrive, d.notifyLeave)
+                            }
+                            panel = editing.returnTo
+                        },
+                        onDelete = {
+                            editing.draft.id?.let { id -> scope.launch { PlaceStore.delete(context.applicationContext, id) } }
+                            panel = editing.returnTo
+                        },
+                        onCancel = { panel = editing.returnTo },
+                    )
+                }
             }
         }
+    }
+}
+
+/** A small frosted button on the map, beside the SOS button. */
+@Composable
+private fun MapPill(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(40.dp)
+            .shadow(10.dp, RoundedCornerShape(50))
+            .clip(RoundedCornerShape(50))
+            .background(HomingColors.Surface.copy(alpha = 0.92f))
+            .border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text)
     }
 }
 
@@ -198,6 +304,8 @@ private fun StatusPanel(
     torState: TorLink.State,
     status: SharingStatus,
     onPauseChange: (Boolean) -> Unit,
+    myPlace: String? = null,
+    partnerPlace: String? = null,
 ) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
@@ -206,7 +314,7 @@ private fun StatusPanel(
 
     AnimatedVisibility(shown, enter = slideInVertically { it / 2 } + fadeIn()) {
         HomingCard(modifier = Modifier.fillMaxWidth()) {
-            PartnerRow(partner, partnerPoint, partnerPaused, link, torState, now)
+            PartnerRow(partner, partnerPoint, partnerPaused, link, torState, now, partnerPlace)
             Spacer(Modifier.height(14.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(HomingColors.Outline))
             Spacer(Modifier.height(14.dp))
@@ -223,7 +331,7 @@ private fun StatusPanel(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        lastUpdate(me, now, status),
+                        (myPlace?.let { "At $it · " } ?: "") + lastUpdate(me, now, status),
                         style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                     )
                 }
@@ -241,6 +349,7 @@ private fun PartnerRow(
     link: LinkStatus,
     torState: TorLink.State,
     now: Long,
+    place: String? = null,
 ) {
     val connected = link.state == LinkStatus.State.CONNECTED
     val lastHeard = listOfNotNull(link.lastContact, point?.time).maxOrNull()
@@ -249,7 +358,7 @@ private fun PartnerRow(
 
     val headline = when {
         paused -> "${partner.displayName} paused sharing"
-        point != null -> "${partner.displayName} · ${ago(point.time, now)}"
+        point != null -> "${partner.displayName} · " + (place?.let { "at $it · " } ?: "") + ago(point.time, now)
         else -> partner.displayName
     }
     val detail = when {

@@ -50,6 +50,8 @@ class WireMessageTest {
             WireMessage.Location(8, 1_766_000_090_000, 51.5, -0.12, 300f, null, 15, "passive"),
             WireMessage.Ack(listOf(1, 2, 3, Long.MAX_VALUE)),
             WireMessage.Event(9, 1_766_000_100_000, "duress"),
+            WireMessage.Place(10, "3f2b8c1e-home", "Home ♥", 51.5, -0.12, 120, 1_766_000_200_000, deleted = false),
+            WireMessage.Place(11, "3f2b8c1e-home", "", 0.0, 0.0, 0, 1_766_000_300_000, deleted = true),
             WireMessage.Ping,
             WireMessage.Pong,
         )

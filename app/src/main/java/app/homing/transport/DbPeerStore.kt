@@ -33,6 +33,10 @@ class DbPeerStore(
         )
     }
 
+    override suspend fun onPlace(message: WireMessage.Place) {
+        app.homing.places.PlaceStore.onRemote(context, message)
+    }
+
     override suspend fun onEvent(message: WireMessage.Event) {
         PartnerAlerts.onEvent(context, message.kind, message.time)
     }

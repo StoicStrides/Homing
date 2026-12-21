@@ -147,6 +147,39 @@ interface HomingDao {
 
     @Query("SELECT * FROM location_points WHERE owner = :owner ORDER BY time DESC LIMIT 1")
     suspend fun latestPoint(owner: String): LocationPointEntity?
+
+    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :from AND time < :to ORDER BY time")
+    suspend fun pointsBetween(owner: String, from: Long, to: Long): List<LocationPointEntity>
+
+    @Query("SELECT * FROM places WHERE deleted = 0 ORDER BY name COLLATE NOCASE")
+    fun placesFlow(): Flow<List<PlaceEntity>>
+
+    @Query("SELECT * FROM places WHERE deleted = 0")
+    suspend fun places(): List<PlaceEntity>
+
+    @Query("SELECT * FROM places WHERE id = :id")
+    suspend fun place(id: String): PlaceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePlace(place: PlaceEntity)
+
+    @Query("SELECT * FROM presence")
+    fun presenceFlow(): Flow<List<PresenceEntity>>
+
+    @Query("SELECT * FROM presence WHERE owner = :owner")
+    suspend fun presence(owner: String): PresenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePresence(presence: PresenceEntity)
+
+    @Query("DELETE FROM presence")
+    suspend fun clearPresence()
+
+    @Query("DELETE FROM places")
+    suspend fun clearPlaces()
+
+    @Query("DELETE FROM events WHERE createdAt < :before")
+    suspend fun deleteEventsBefore(before: Long)
 }
 
 @Database(
@@ -154,8 +187,9 @@ interface HomingDao {
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
+        PlaceEntity::class, PresenceEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -233,6 +267,18 @@ abstract class HomingDatabase : RoomDatabase() {
         private const val SMS_KEYS_SQL =
             "CREATE TABLE IF NOT EXISTS `sms_keys` (`id` INTEGER NOT NULL, `sendCounter` INTEGER NOT NULL, `sendKey` BLOB NOT NULL, `receiveCounter` INTEGER NOT NULL, `receiveKey` BLOB NOT NULL, PRIMARY KEY(`id`))"
 
+        /** Version 8 adds marked places and who is at which place. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(PLACES_SQL)
+                db.execSQL(PRESENCE_SQL)
+            }
+        }
+        private const val PLACES_SQL =
+            "CREATE TABLE IF NOT EXISTS `places` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusM` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `notifyArrive` INTEGER NOT NULL, `notifyLeave` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+        private const val PRESENCE_SQL =
+            "CREATE TABLE IF NOT EXISTS `presence` (`owner` TEXT NOT NULL, `placeId` TEXT, `since` INTEGER NOT NULL, PRIMARY KEY(`owner`))"
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -244,7 +290,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
         }
     }

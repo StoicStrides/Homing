@@ -170,3 +170,29 @@ class SmsKeysEntity(
     val receiveCounter: Long,
     val receiveKey: ByteArray,
 )
+
+/**
+ * A marked place, shared between both phones. [updatedAt] decides which edit wins; deleted places are
+ * kept (as [deleted]) so the deletion reaches the other phone. The alert choices are this phone's own.
+ */
+@Entity(tableName = "places")
+data class PlaceEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusM: Int,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+    /** Notify this phone when the partner arrives at or leaves this place. */
+    val notifyArrive: Boolean = true,
+    val notifyLeave: Boolean = false,
+)
+
+/** Which marked place each person is at right now ([owner] is "me" or "partner"), and since when. */
+@Entity(tableName = "presence")
+data class PresenceEntity(
+    @PrimaryKey val owner: String,
+    val placeId: String?,
+    val since: Long,
+)

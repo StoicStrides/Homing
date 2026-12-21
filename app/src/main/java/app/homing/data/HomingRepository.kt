@@ -303,5 +303,7 @@ class HomingRepository(
         dao.clearOutbox()
         dao.clearReceived()
         dao.clearSmsKeys()
+        dao.clearPlaces()
+        dao.clearPresence()
     }
 }
