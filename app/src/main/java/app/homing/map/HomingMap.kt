@@ -85,6 +85,8 @@ fun HomingMap(
     items: List<MapItem> = emptyList(),
     /** Routes of walks in progress, as (latitude, longitude) lists. */
     trails: List<List<Pair<Double, Double>>> = emptyList(),
+    /** A small marker for a spot being looked at, such as a timeline stop. */
+    pin: Pair<Double, Double>? = null,
     onLongPress: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onTap: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onPersonTap: (owner: String) -> Unit = {},
@@ -105,6 +107,7 @@ fun HomingMap(
     val placeLayers = remember { PlaceLayers() }
     val itemLayer = remember { ItemLayer() }
     val trailLayer = remember { TrailLayer() }
+    val pinLayer = remember { PinLayer() }
     val marker = remember { MarkerAnimator(LocationPointEntity.OWNER_ME, PINK, dotRadius = 8f, badgeSizeDp = 30f) }
     val partnerMarker = remember { MarkerAnimator(LocationPointEntity.OWNER_PARTNER, BLUSH, dotRadius = 13f, badgeSizeDp = 34f) }
 
@@ -165,6 +168,7 @@ fun HomingMap(
                 placeLayers.attach(loaded)
                 trailLayer.attach(loaded)
                 itemLayer.attach(loaded)
+                pinLayer.attach(loaded)
                 marker.attach(loaded)
                 partnerMarker.attach(loaded)
                 style = loaded
@@ -199,6 +203,10 @@ fun HomingMap(
 
     LaunchedEffect(trails, style) {
         if (style != null) trailLayer.show(trails)
+    }
+
+    LaunchedEffect(pin, style) {
+        if (style != null) pinLayer.show(pin)
     }
 
     LaunchedEffect(items, style) {
@@ -362,6 +370,39 @@ internal object PlaceShapes {
     }
 }
 
+/** A small white-ringed pink dot marking a spot, which pops in. */
+private class PinLayer {
+    private var source: GeoJsonSource? = null
+    private var layer: CircleLayer? = null
+    private var animator: ValueAnimator? = null
+
+    fun attach(style: Style) {
+        val src = GeoJsonSource("pin")
+        style.addSource(src)
+        val circle = CircleLayer("pin-dot", "pin").withProperties(
+            PropertyFactory.circleColor(PINK),
+            PropertyFactory.circleRadius(0f),
+            PropertyFactory.circleStrokeColor("#FFFFFF"),
+            PropertyFactory.circleStrokeWidth(2f),
+        )
+        style.addLayer(circle)
+        source = src
+        layer = circle
+    }
+
+    fun show(pin: Pair<Double, Double>?) {
+        animator?.cancel()
+        source?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(pin?.let { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) })))
+        if (pin == null) return
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 450
+            interpolator = android.view.animation.OvershootInterpolator(2.5f)
+            addUpdateListener { a -> layer?.setProperties(PropertyFactory.circleRadius(6f * (a.animatedValue as Float))) }
+            start()
+        }
+    }
+}
+
 /** The route of a walk in progress: a soft pink line under the people. */
 private class TrailLayer {
     private var source: GeoJsonSource? = null
@@ -502,11 +543,23 @@ private class MarkerAnimator(private val id: String, private val colour: String,
         if (!pulseAnimator.isStarted) pulseAnimator.start()
     }
 
-    /** Shows [bitmap] in place of the dot, or the plain dot if null. */
+    private var badgeVersion = 0
+    private var badgeImage: String? = null
+    private var badgeBitmap: Bitmap? = null
+
+    /**
+     * Shows [bitmap] in place of the dot, or the plain dot if null. Each picture gets a new image name:
+     * replacing an image under the same name doesn't always redraw, which could leave the old one showing.
+     */
     fun setBadge(style: Style, bitmap: Bitmap?) {
+        if (bitmap != null && bitmap === badgeBitmap) return
+        badgeBitmap = bitmap
         if (bitmap != null) {
-            style.addImage("$id-badge-image", bitmap)
-            badge?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+            val name = "$id-badge-${++badgeVersion}"
+            style.addImage(name, bitmap)
+            badge?.setProperties(PropertyFactory.iconImage(name), PropertyFactory.visibility(Property.VISIBLE))
+            badgeImage?.let { old -> runCatching { style.removeImage(old) } }
+            badgeImage = name
             dot?.setProperties(PropertyFactory.visibility(Property.NONE))
             ringBase = badgeSizeDp / 2
         } else {

@@ -62,7 +62,9 @@ class PartnerWidget : GlanceAppWidget() {
         val now = System.currentTimeMillis()
         val line = when {
             safety.partnerSosActive -> "SOS · open Homing"
-            safety.partnerWalkActive -> "Walking home"
+            safety.partnerWalkActive -> app.homing.safety.WalkController.walking(
+                dao.place(safety.partnerWalkDestinationId)?.takeIf { !it.deleted }?.name, safety.partnerWalkDestinationId,
+            ).replaceFirstChar { it.uppercase() }
             paused -> "Sharing paused"
             point == null -> "Waiting for their phone"
             else -> listOfNotNull(place?.let { "At $it" }, "${point.batteryPercent}%", ago(point.time, now)).joinToString(" · ")

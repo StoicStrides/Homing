@@ -57,6 +57,22 @@ object Pictures {
         }
     }
 
+    @Volatile private var cache: Map<String, Pair<Long, Bitmap>> = emptyMap()
+
+    /** The pictures from the last [decodeAll], by key. */
+    val lastDecoded: Map<String, Bitmap> get() = cache.mapValues { it.value.second }
+
+    /** Decodes stored pictures, reusing any already decoded at the same version. */
+    fun decodeAll(rows: List<app.homing.data.PictureEntity>): Map<String, Bitmap> {
+        val next = rows.mapNotNull { row ->
+            val known = cache[row.key]
+            val bitmap = if (known != null && known.first == row.updatedAt) known.second else decode(row.image)
+            bitmap?.let { row.key to (row.updatedAt to it) }
+        }.toMap()
+        cache = next
+        return next.mapValues { it.value.second }
+    }
+
     fun decode(bytes: ByteArray?): Bitmap? = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
 
     /**

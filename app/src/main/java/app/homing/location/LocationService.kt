@@ -112,6 +112,11 @@ class LocationService : Service() {
     @Volatile private var sosVisible = false
     @Volatile private var walkMode = false
 
+    /** Live sharing (finding each other) runs until this time; 0 when off. */
+    @Volatile private var liveUntil = 0L
+    private val liveMode get() = liveUntil > System.currentTimeMillis()
+    private val liveEnd = Runnable { setLive(0) }
+
     /** "Update now" was pressed: the next stored fix goes straight out, and the result is reported. */
     @Volatile private var manualUpdate = false
     private var lastHeardSaved = 0L
@@ -187,6 +192,7 @@ class LocationService : Service() {
                     sosMode = active
                     sosVisible = visible
                     walkMode = walking
+                    updateUrgency()
                     ContextCompat.getMainExecutor(this@LocationService).execute { if (_status.value.running) applyPaused(_status.value.paused) }
                 }
         }
@@ -298,8 +304,24 @@ class LocationService : Service() {
         _status.value = _status.value.copy(mode = policy.mode)
     }
 
+    /** Faster reconnecting while every update matters. */
+    private fun updateUrgency() {
+        peerLink?.urgent = sosMode || walkMode || liveMode
+    }
+
+    /** Shares every 10 seconds until [until] (0 stops it now). */
+    private fun setLive(until: Long) {
+        handler.removeCallbacks(liveEnd)
+        liveUntil = until
+        _live.value = until
+        val remaining = until - System.currentTimeMillis()
+        if (remaining > 0) handler.postDelayed(liveEnd, remaining)
+        updateUrgency()
+        if (_status.value.running) applyPaused(_status.value.paused)
+    }
+
     private fun currentInterval() = when {
-        sosMode -> SOS_INTERVAL_MS
+        sosMode || liveMode -> SOS_INTERVAL_MS
         walkMode -> WalkController.INTERVAL_MS
         else -> policy.intervalMs()
     }
@@ -345,8 +367,8 @@ class LocationService : Service() {
      */
     private fun onGpsFix(location: Location) {
         val fix = toFix(location)
-        if (sosMode || walkMode) {
-            // During an SOS or a walk every reading goes straight out; there's no time to wait for a better one.
+        if (sosMode || walkMode || liveMode) {
+            // During an SOS, a walk or live sharing every reading goes straight out; there's no time to wait for a better one.
             accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix))
             return
         }
@@ -499,6 +521,7 @@ class LocationService : Service() {
         )
         torLink = tor
         peerLink = peer
+        peer.urgent = sosMode || walkMode || liveMode
         _addresses.value = OnionKeys(seed).address.take(6) to partner.onionAddress.take(6)
         linkJob = scope.launch {
             launch { tor.state.collect { _torState.value = it } }
@@ -564,7 +587,8 @@ class LocationService : Service() {
             .setSmallIcon(R.drawable.ic_stat_homing)
             .setContentTitle(
                 when {
-                    walkMode -> "Walk me home is on"
+                    walkMode -> "Walk me is on"
+                    liveMode -> "Sharing live"
                     paused -> "Location sharing paused"
                     else -> "Sharing your location"
                 },
@@ -572,6 +596,7 @@ class LocationService : Service() {
             .setContentText(
                 when {
                     walkMode -> "Sharing every 20 seconds until you arrive. Open Homing to end it."
+                    liveMode -> "Every 10 seconds for a few minutes, so you can find each other."
                     paused -> "Tap Resume to start again."
                     else -> "Only with your partner, end-to-end encrypted."
                 },
@@ -610,6 +635,30 @@ class LocationService : Service() {
     }
 
     companion object {
+        private val _live = MutableStateFlow(0L)
+
+        /** When live sharing ends (0 when off). */
+        val live: StateFlow<Long> = _live
+
+        /** How long "Find" shares live for, on both phones. */
+        const val LIVE_MS = 10 * 60_000L
+
+        /** Starts (or with 0, stops) live sharing on this phone. Needs the service running, as it is whenever sharing is on. */
+        fun setLive(context: Context, until: Long) {
+            val service = instance
+            if (service == null) {
+                runCatching { start(context) }
+                return
+            }
+            service.handler.post { service.setLive(until) }
+        }
+
+        /** Asks for a fresh reading now, from anywhere in the app (including the partner's request). */
+        fun requestUpdateNow() {
+            val service = instance ?: return
+            service.handler.post { service.updateNow() }
+        }
+
         private val _manual = MutableStateFlow<ManualUpdate>(ManualUpdate.Idle)
         val manual: StateFlow<ManualUpdate> = _manual
 
