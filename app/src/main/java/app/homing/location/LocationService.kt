@@ -162,8 +162,16 @@ class LocationService : Service() {
         }
     }
 
+    /** When the motion sensor was last armed with the phone still; cleared when it feels movement. */
+    @Volatile private var stillSince: Long? = null
+    private val driftGuard = DriftGuard()
+
+    /** Spots learned from your corrections where rough readings are wrong (refreshed every 30 seconds). */
+    @Volatile private var falseSpots: List<app.homing.places.FalseSpot> = emptyList()
+
     private val motionListener = object : TriggerEventListener() {
         override fun onTrigger(event: TriggerEvent?) {
+            stillSince = null
             if (policy.onMotionDetected()) restartUpdates()
         }
     }
@@ -215,6 +223,10 @@ class LocationService : Service() {
 
     private suspend fun safetyTick() {
         val now = System.currentTimeMillis()
+        runCatching {
+            val zones = HomingDatabase.get(this).dao().places().map(PlaceStore::zoneOf)
+            falseSpots = app.homing.places.CorrectionStore.falseSpots(this, LocationPointEntity.OWNER_ME, zones)
+        }
         val safety = SafetyStore.get(this)
         if (safety.sosActive && now - safety.lastSosTextAt >= SosController.TEXT_INTERVAL_MS) {
             val link = _link.value
@@ -299,7 +311,11 @@ class LocationService : Service() {
             locationManager.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
         }
         if (policy.mode != MotionMode.MOVING) {
-            sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.requestTriggerSensor(motionListener, it) }
+            sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let {
+                if (sensorManager.requestTriggerSensor(motionListener, it) && stillSince == null) stillSince = System.currentTimeMillis()
+            }
+        } else {
+            stillSince = null
         }
         _status.value = _status.value.copy(mode = policy.mode)
     }
@@ -423,11 +439,21 @@ class LocationService : Service() {
     private fun onPassiveFix(location: Location) {
         if (gpsAvailable && location.provider == LocationManager.GPS_PROVIDER) return
         val fix = toFix(location)
-        accept(fix, LocationPointEntity.SOURCE_PASSIVE, FixFilter.affectsPolicy(fix))
+        // Keep where it came from (gps, network, fused…), so rough estimates can be told apart later.
+        accept(fix, "${LocationPointEntity.SOURCE_PASSIVE}:${location.provider ?: "unknown"}", FixFilter.affectsPolicy(fix))
     }
 
     private fun accept(fix: Fix, source: String, updatePolicy: Boolean) {
         if (!FixFilter.shouldStore(fix, lastStoredTime)) return
+        val rough = !LocationPointEntity.isSolid(source, fix.accuracyM)
+        val placesFix = app.homing.places.Fix(fix.time, fix.latitude, fix.longitude, fix.accuracyM, solid = !rough)
+        val atFalseSpot = rough && falseSpots.any { it.contains(placesFix) }
+        // Sudden moves don't count in SOS, walks or live sharing: nothing should be held back then.
+        val urgent = sosMode || walkMode || liveMode
+        if (!urgent && driftGuard.check(fix, rough, stillSince, atFalseSpot) == DriftGuard.Verdict.IGNORE) {
+            scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_DRIFT) }
+            return
+        }
         val estimate = when (val result = trackFilter.add(fix)) {
             is TrackFilter.Result.Rejected -> {
                 scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_JUMP) }
@@ -476,7 +502,7 @@ class LocationService : Service() {
                 dao.deleteOutboxBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteReceivedBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteEventsBefore(now - days * 24L * 60 * 60_000L)
-                dao.deleteCorrectionsBefore(now - days * 24L * 60 * 60_000L)
+                dao.deleteCorrectionsBefore(now - days * 24L * 60 * 60_000L, now - 365L * 24 * 60 * 60_000L)
             }
         }
         if (modeChanged) restartUpdates()

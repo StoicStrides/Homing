@@ -1,5 +1,10 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.layout.onSizeChanged
 import app.homing.ui.tactile
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.Orientation
@@ -152,77 +157,109 @@ data class PlaceDraft(
 
 /** A frosted sheet rising from the bottom of the map. */
 @Composable
-fun MapSheet(title: String, onClose: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun MapSheet(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** The sheet's usual height as a share of the screen; null to fit its content. */
+    normalFraction: Float? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    // Swipe down to close: drags on the sheet itself, and lists pulled down past their top, move the
-    // sheet; let go far enough (or flick) and it closes, otherwise it springs back.
-    var drag by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val threshold = with(LocalDensity.current) { 110.dp.toPx() }
-    val close by rememberUpdatedState(onClose)
-    fun settle(velocity: Float) {
-        if (drag > threshold || (velocity > 1_500f && drag > 0f)) {
-            close()
-        } else {
-            scope.launch { animate(drag, 0f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> drag = v } }
-        }
-    }
-    val nested = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < 0 && drag > 0f) {
-                    val used = maxOf(available.y, -drag)
-                    drag += used
-                    return Offset(0f, used)
-                }
-                return Offset.Zero
-            }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Three resting places: tucked away (just the title showing, everything kept as it was),
+        // normal, and filling the screen. y is how far the sheet sits above normal (negative: tucked).
+        val maxH = constraints.maxHeight.toFloat()
+        val fullH = maxH - WindowInsets.statusBars.getTop(density) - with(density) { 12.dp.toPx() }
+        val peek = with(density) { 80.dp.toPx() } + WindowInsets.navigationBars.getBottom(density)
+        val fixedNormal = normalFraction?.let { maxH * it }
+        var normalH by remember { mutableFloatStateOf(0f) }
+        var y by remember { mutableFloatStateOf(0f) }
+        val up = (fullH - normalH).coerceAtLeast(0f)
+        val down = (normalH - peek).coerceAtLeast(0f)
 
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (available.y > 0 && source == NestedScrollSource.UserInput) {
-                    drag += available.y
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
+        /** Moves the sheet with a finger moving [delta] (down positive); returns how much it used. */
+        fun dragBy(delta: Float): Float {
+            val before = y
+            y = (y - delta).coerceIn(-down, up)
+            return before - y
+        }
 
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (drag > 0f) {
-                    settle(available.y)
-                    return available
+        fun settleTo(target: Float) {
+            scope.launch { animate(y, target, animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)) { v, _ -> y = v } }
+        }
+
+        fun settle(velocity: Float) {
+            val projected = y - velocity * 0.12f
+            settleTo(listOf(-down, 0f, up).minBy { kotlin.math.abs(it - projected) })
+        }
+        androidx.activity.compose.BackHandler(enabled = y != 0f) { settleTo(0f) }
+        val nested = remember(up, down) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    // Pushing up: the sheet grows (or comes back) before the list inside scrolls.
+                    if (available.y < 0 && y < up && source == NestedScrollSource.UserInput) return Offset(0f, dragBy(available.y))
+                    return Offset.Zero
                 }
-                return Velocity.Zero
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    // Pulling down past the top of the list: the sheet shrinks, then tucks away.
+                    if (available.y > 0 && source == NestedScrollSource.UserInput) return Offset(0f, dragBy(available.y))
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (y != 0f && y != up && y != -down) {
+                        settle(available.y)
+                        return available
+                    }
+                    return Velocity.Zero
+                }
             }
         }
-    }
-    Column(
-        modifier
-            .offset { IntOffset(0, drag.roundToInt()) }
-            .graphicsLayer { alpha = 1f - (drag / (threshold * 3)).coerceIn(0f, 0.5f) }
-            .nestedScroll(nested)
-            .draggable(
-                orientation = Orientation.Vertical,
-                state = rememberDraggableState { delta -> drag = (drag + delta).coerceAtLeast(0f) },
-                onDragStopped = { velocity -> settle(velocity) },
-            )
-            .fillMaxWidth()
-            .shadow(24.dp, shape)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised.copy(alpha = 0.97f), HomingColors.Surface.copy(alpha = 0.98f))))
-            .border(1.dp, HomingColors.Outline, shape)
-            .navigationBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, top = 10.dp),
-    ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(width = 36.dp, height = 4.dp).clip(CircleShape).background(HomingColors.TextMuted.copy(alpha = 0.4f)))
+        val height = when {
+            y > 0f && normalH > 0f -> Modifier.height(with(density) { (normalH + y).toDp() })
+            fixedNormal != null -> Modifier.height(with(density) { fixedNormal.toDp() })
+            else -> Modifier
         }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            QuietButton("Done", onClose, color = HomingColors.Blush)
+        val tucked = y <= -down + 1f && down > 0f
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .graphicsLayer { translationY = if (y < 0f) -y else 0f }
+                .draggable(
+                    orientation = Orientation.Vertical,
+                    state = rememberDraggableState { delta -> dragBy(delta) },
+                    onDragStopped = { velocity -> settle(velocity) },
+                )
+                .nestedScroll(nested)
+                .then(height)
+                .onSizeChanged { if (y == 0f) normalH = it.height.toFloat() }
+                .fillMaxWidth()
+                .shadow(24.dp, shape)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised.copy(alpha = 0.97f), HomingColors.Surface.copy(alpha = 0.98f))))
+                .border(1.dp, HomingColors.Outline, shape)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp),
+        ) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 36.dp, height = 4.dp).clip(CircleShape).background(HomingColors.TextMuted.copy(alpha = 0.4f)))
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                // Tucked away, tapping the title brings it back.
+                Modifier.then(if (tucked) Modifier.tactile { settleTo(0f) } else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                QuietButton("Done", onClose, color = HomingColors.Blush)
+            }
+            Spacer(Modifier.height(8.dp))
+            content()
         }
-        Spacer(Modifier.height(8.dp))
-        content()
     }
 }
 
@@ -234,7 +271,7 @@ fun PlacesSheet(
     onEdit: (PlaceEntity) -> Unit,
     onClose: () -> Unit,
 ) {
-    MapSheet("Places", onClose, Modifier.fillMaxHeight(0.62f)) {
+    MapSheet("Places", onClose, normalFraction = 0.62f) {
         Text(
             "Long-press anywhere on the map to add a place. Places are shared with $partnerName; the alerts are just for you.",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
@@ -385,9 +422,10 @@ fun TimelineSheet(
     onFocus: (Double, Double) -> Unit,
     onMarkPlace: (Double, Double) -> Unit,
     onClose: () -> Unit,
+    initialOwner: String = LocationPointEntity.OWNER_PARTNER,
 ) {
     val context = LocalContext.current
-    var owner by rememberSaveable { mutableStateOf(LocationPointEntity.OWNER_PARTNER) }
+    var owner by rememberSaveable(initialOwner) { mutableStateOf(initialOwner) }
     var daysAgo by rememberSaveable { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
     var fixing by remember { mutableStateOf<Int?>(null) }
@@ -400,9 +438,13 @@ fun TimelineSheet(
             val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
             val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val fixes = HomingDatabase.get(context).dao().pointsBetween(owner, from, to)
-                .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM) }
+                .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM, solid = LocationPointEntity.isSolid(it.source, it.accuracyM)) }
             val zones = places.map(PlaceStore::zoneOf)
-            Timeline.build(fixes, zones, CorrectionStore.forDay(context, owner, from, to, zones))
+            Timeline.build(
+                fixes, zones,
+                CorrectionStore.forDay(context, owner, from, to, zones),
+                CorrectionStore.falseSpots(context, owner, zones),
+            )
         }
     }
     val app = context.applicationContext
@@ -410,13 +452,17 @@ fun TimelineSheet(
         // "Didn't happen" between two visits to the same place means being there all along.
         val zone = place?.let(PlaceStore::zoneOf) ?: Timeline.placeForRemoval(list, index)
         val (start, end) = Timeline.correctionSpan(list, index, zone)
+        // A wrong stop at no marked place is worth learning: rough readings there won't be trusted again.
+        val visit = list[index] as? TimelineEntry.Visit
+        val spot = visit?.takeIf { it.zone == null }?.let { it.latitude to it.longitude }
         fixing = null
+        val whose = owner
         scope.launch {
-            CorrectionStore.add(app, start, end, zone?.id)
+            CorrectionStore.add(app, whose, start, end, zone?.id, spot)
             refresh++
         }
     }
-    MapSheet("Timeline", onClose, Modifier.fillMaxHeight(0.62f)) {
+    MapSheet("Timeline", onClose, normalFraction = 0.62f) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip(partnerName, owner == LocationPointEntity.OWNER_PARTNER) { owner = LocationPointEntity.OWNER_PARTNER }
             Chip("You", owner == LocationPointEntity.OWNER_ME) { owner = LocationPointEntity.OWNER_ME }
@@ -437,15 +483,18 @@ fun TimelineSheet(
                             is TimelineEntry.Visit -> Column {
                                 VisitRow(
                                     entry, live = daysAgo == 0, onFocus, onMarkPlace,
-                                    canFix = owner == LocationPointEntity.OWNER_ME,
+                                    canFix = true,
                                     onFix = { fixing = if (fixing == index) null else index },
-                                    onUndo = { scope.launch { CorrectionStore.undo(app, entry.start, entry.end); refresh++ } },
+                                    onUndo = { scope.launch { CorrectionStore.undo(app, owner, entry.start, entry.end); refresh++ } },
                                 )
                                 if (fixing == index) {
                                     FixChooser(
                                         places,
                                         onPlace = { correct(list, index, it) },
                                         onNotThere = { correct(list, index, null) },
+                                        onNewPlace = (entry.zone == null).takeIf { it }?.let {
+                                            { fixing = null; onMarkPlace(entry.latitude, entry.longitude) }
+                                        },
                                     )
                                 }
                             }
@@ -497,13 +546,14 @@ private fun VisitRow(
 
 /** "Where were you really?": one of your places, or "Didn't happen" (GPS error). */
 @Composable
-private fun FixChooser(places: List<PlaceEntity>, onPlace: (PlaceEntity) -> Unit, onNotThere: () -> Unit) {
+private fun FixChooser(places: List<PlaceEntity>, onPlace: (PlaceEntity) -> Unit, onNotThere: () -> Unit, onNewPlace: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(start = 28.dp, bottom = 10.dp)) {
         Text("Where were you really?", style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
         Spacer(Modifier.height(6.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(places, key = { _, p -> p.id }) { _, place -> Chip("At ${place.name}", false) { onPlace(place) } }
             item { Chip("Didn't happen", false, onNotThere) }
+            if (onNewPlace != null) item { Chip("Real: mark as a new place", false, onNewPlace) }
         }
     }
 }
@@ -578,7 +628,7 @@ fun CombineSheet(
     onCombine: (detailsFrom: PlaceEntity) -> Unit,
     onCancel: () -> Unit,
 ) {
-    MapSheet("Combine ${place.name}", onCancel, Modifier.fillMaxHeight(0.62f)) {
+    MapSheet("Combine ${place.name}", onCancel, normalFraction = 0.62f) {
         val mine = PlaceStore.circlesOf(place).size
         if (other == null) {
             Text(

@@ -130,7 +130,7 @@ fun ItemsSheet(
     onAdd: () -> Unit,
     onClose: () -> Unit,
 ) {
-    MapSheet("Items", onClose, Modifier.fillMaxHeight(0.62f)) {
+    MapSheet("Items", onClose, normalFraction = 0.62f) {
         Text(
             "Keys, wallet, anything you swap between you. Both of you can see who has what; mark something as left and Homing asks \"Got it?\" when you leave without it.",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
