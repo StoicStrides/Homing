@@ -29,6 +29,9 @@ interface PeerStore {
 
     suspend fun onLocation(message: WireMessage.Location)
     suspend fun onEvent(message: WireMessage.Event)
+
+    /** A marked place was added, changed or deleted on the partner's phone. */
+    suspend fun onPlace(message: WireMessage.Place) {}
 }
 
 data class LinkStatus(
@@ -219,6 +222,10 @@ class PeerLink(
                     if (store.firstTimeReceived(message.id)) store.onEvent(message)
                     active.session.send(WireMessage.Ack(listOf(message.id)))
                 }
+                is WireMessage.Place -> {
+                    if (store.firstTimeReceived(message.id)) store.onPlace(message)
+                    active.session.send(WireMessage.Ack(listOf(message.id)))
+                }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
                 WireMessage.Ping -> active.session.send(WireMessage.Pong)
                 WireMessage.Pong, is WireMessage.Unknown -> Unit
@@ -245,6 +252,7 @@ class PeerLink(
         fun withId(body: ByteArray, id: Long): WireMessage = when (val m = WireMessage.decode(body)) {
             is WireMessage.Location -> m.copy(id = id)
             is WireMessage.Event -> m.copy(id = id)
+            is WireMessage.Place -> m.copy(id = id)
             else -> m
         }
 

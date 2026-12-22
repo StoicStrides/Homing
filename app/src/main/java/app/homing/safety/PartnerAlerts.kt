@@ -49,6 +49,10 @@ object PartnerAlerts {
         val type = "partner_$kind"
         if (dao.countEvents(type, at) > 0) return false
         dao.addEvent(EventEntity(type = type, createdAt = at, sent = true))
+        if (app.homing.places.PlaceStore.isPlaceEvent(kind)) {
+            app.homing.places.PlaceStore.onPartnerEvent(context, kind, at)
+            return true
+        }
         val name = dao.partner()?.displayName ?: "Your partner"
         when (kind) {
             KIND_SOS_START, KIND_DURESS -> {

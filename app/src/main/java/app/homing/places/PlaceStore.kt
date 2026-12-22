@@ -1,0 +1,197 @@
+package app.homing.places
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import app.homing.R
+import app.homing.data.HomingDatabase
+import app.homing.data.LocationPointEntity
+import app.homing.data.OutboxEntity
+import app.homing.data.PartnerEntity
+import app.homing.data.PlaceEntity
+import app.homing.data.PresenceEntity
+import app.homing.location.LocationService
+import app.homing.safety.SosController
+import app.homing.transport.WireMessage
+import app.homing.ui.MainActivity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+/**
+ * Marked places: saving and syncing them, working out when this phone arrives or leaves, and
+ * handling the partner's arrivals and departures. Arrivals are worked out on the moving phone, which
+ * has every position, and sent to the partner as events.
+ */
+object PlaceStore {
+    /** Arrived at or left a place: the partner may be notified. */
+    const val ARRIVE = "arrive:"
+    const val LEAVE = "leave:"
+
+    /** Already there (or no longer) because a place was added or changed: updates status without a notification. */
+    const val AT = "at:"
+    const val AWAY = "away:"
+
+    const val MIN_RADIUS_M = 50
+    const val MAX_RADIUS_M = 500
+    const val DEFAULT_RADIUS_M = 100
+
+    private val lock = Mutex()
+    private const val CHANNEL = "partner_places"
+
+    fun isPlaceEvent(kind: String) = listOf(ARRIVE, LEAVE, AT, AWAY).any { kind.startsWith(it) }
+
+    fun placesFlow(context: Context) = HomingDatabase.get(context).dao().placesFlow()
+
+    fun presenceFlow(context: Context) = HomingDatabase.get(context).dao().presenceFlow()
+
+    fun zoneOf(place: PlaceEntity) = Zone(place.id, place.name, place.latitude, place.longitude, place.radiusM)
+
+    /** Adds or edits a place (keeping the other fields of an existing one), and shares it. */
+    suspend fun save(
+        context: Context,
+        id: String?,
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        radiusM: Int,
+        notifyArrive: Boolean,
+        notifyLeave: Boolean,
+    ): PlaceEntity {
+        val place = PlaceEntity(
+            id = id ?: UUID.randomUUID().toString(),
+            name = name.trim().take(MAX_NAME).ifEmpty { "Place" },
+            latitude = latitude, longitude = longitude,
+            radiusM = radiusM.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M),
+            updatedAt = System.currentTimeMillis(),
+            notifyArrive = notifyArrive, notifyLeave = notifyLeave,
+        )
+        HomingDatabase.get(context).dao().savePlace(place)
+        share(context, place)
+        recheckMe(context)
+        return place
+    }
+
+    /** Deletes a place on both phones. */
+    suspend fun delete(context: Context, id: String) {
+        val dao = HomingDatabase.get(context).dao()
+        val place = dao.place(id) ?: return
+        val gone = place.copy(deleted = true, updatedAt = System.currentTimeMillis())
+        dao.savePlace(gone)
+        share(context, gone)
+        clearPresenceAt(context, id)
+    }
+
+    /** A place from the partner's phone. The newer edit wins; this phone's alert choices are kept. */
+    suspend fun onRemote(context: Context, message: WireMessage.Place) = lock.withLock {
+        val dao = HomingDatabase.get(context).dao()
+        val local = dao.place(message.placeId)
+        if (local != null && !newer(message, local)) return@withLock
+        dao.savePlace(
+            PlaceEntity(
+                id = message.placeId, name = message.name.take(MAX_NAME), latitude = message.latitude, longitude = message.longitude,
+                radiusM = message.radiusM.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M), updatedAt = message.updatedAt, deleted = message.deleted,
+                notifyArrive = local?.notifyArrive ?: true, notifyLeave = local?.notifyLeave ?: false,
+            ),
+        )
+        if (message.deleted) clearPresenceAt(context, message.placeId) else recheckMe(context)
+    }
+
+    /** Ties (same time) go to the deletion, then to the alphabetically later name, so both phones agree. */
+    internal fun newer(message: WireMessage.Place, local: PlaceEntity): Boolean = when {
+        message.updatedAt != local.updatedAt -> message.updatedAt > local.updatedAt
+        message.deleted != local.deleted -> message.deleted
+        else -> message.name > local.name
+    }
+
+    /** A new position on this phone: arrived somewhere, or left? */
+    suspend fun onMyFix(context: Context, point: LocationPointEntity) = lock.withLock {
+        val fix = Fix(point.time, point.latitude, point.longitude, point.accuracyM)
+        update(context, fix, silent = false)
+    }
+
+    /** After places change: updates this phone's place from its latest position, without notifying anyone. */
+    private suspend fun recheckMe(context: Context) {
+        val point = HomingDatabase.get(context).dao().latestPoint(LocationPointEntity.OWNER_ME) ?: return
+        // Only a recent position says where the phone is now.
+        if (System.currentTimeMillis() - point.time > 30 * 60_000L) return
+        update(context, Fix(point.time, point.latitude, point.longitude, point.accuracyM), silent = true)
+    }
+
+    private suspend fun update(context: Context, fix: Fix, silent: Boolean) {
+        val dao = HomingDatabase.get(context).dao()
+        val zones = dao.places().map(::zoneOf)
+        val current = dao.presence(LocationPointEntity.OWNER_ME)?.placeId?.takeIf { id -> zones.any { it.id == id } }
+        val next = GeoFence.step(current, fix, zones)
+        if (next == current) return
+        dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_ME, next, fix.time))
+        val time = fix.time / 1000 * 1000
+        current?.let { SosController.queue(context, (if (silent) AWAY else LEAVE) + it, time) }
+        next?.let { SosController.queue(context, (if (silent) AT else ARRIVE) + it, time + if (current != null) 1000 else 0) }
+        LocationService.kickLink()
+    }
+
+    /** The partner arrived somewhere or left (already de-duplicated by the caller). */
+    suspend fun onPartnerEvent(context: Context, kind: String, time: Long) {
+        val dao = HomingDatabase.get(context).dao()
+        val prefix = listOf(ARRIVE, LEAVE, AT, AWAY).first { kind.startsWith(it) }
+        val placeId = kind.removePrefix(prefix)
+        val presence = dao.presence(LocationPointEntity.OWNER_PARTNER)
+        if (presence != null && time < presence.since) return // older than what we know
+        when (prefix) {
+            ARRIVE, AT -> dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_PARTNER, placeId, time))
+            else -> if (presence?.placeId == placeId) dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_PARTNER, null, time))
+        }
+        val place = dao.place(placeId)?.takeIf { !it.deleted } ?: return
+        val partner = dao.partner()?.takeIf { it.status == PartnerEntity.STATUS_ACTIVE } ?: return
+        when {
+            prefix == ARRIVE && place.notifyArrive -> notify(context, "${partner.displayName} arrived at ${place.name}")
+            prefix == LEAVE && place.notifyLeave -> notify(context, "${partner.displayName} left ${place.name}")
+        }
+    }
+
+    private suspend fun clearPresenceAt(context: Context, placeId: String) {
+        val dao = HomingDatabase.get(context).dao()
+        listOf(LocationPointEntity.OWNER_ME, LocationPointEntity.OWNER_PARTNER).forEach { owner ->
+            val p = dao.presence(owner)
+            if (p?.placeId == placeId) dao.savePresence(PresenceEntity(owner, null, p.since))
+        }
+    }
+
+    private suspend fun share(context: Context, place: PlaceEntity) {
+        val dao = HomingDatabase.get(context).dao()
+        if (dao.partner()?.status != PartnerEntity.STATUS_ACTIVE) return
+        val message = WireMessage.Place(0, place.id, place.name, place.latitude, place.longitude, place.radiusM, place.updatedAt, place.deleted)
+        dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = message.encode()))
+        LocationService.kickLink()
+    }
+
+    private fun notify(context: Context, title: String) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Arrivals and departures", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "When your partner arrives at or leaves a marked place. Choose which places in Homing."
+            },
+        )
+        manager.notify(
+            title.hashCode(),
+            NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_homing)
+                .setContentTitle(title)
+                .setColor(0xFFF0388F.toInt())
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        context, 8, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private const val MAX_NAME = 40
+}

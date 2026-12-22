@@ -30,7 +30,14 @@ import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import androidx.compose.runtime.rememberUpdatedState
+import app.homing.data.PlaceEntity
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.pow
@@ -53,7 +60,13 @@ fun HomingMap(
     partnerName: String,
     recenterKey: Int,
     modifier: Modifier = Modifier,
+    places: List<PlaceEntity> = emptyList(),
+    occupied: Set<String> = emptySet(),
+    focus: MapFocus? = null,
+    onLongPress: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
 ) {
+    val longPress by rememberUpdatedState(onLongPress)
+    val placeLayers = remember { PlaceLayers() }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember {
@@ -80,6 +93,7 @@ fun HomingMap(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            placeLayers.release()
             marker.release()
             partnerMarker.release()
             mapView.onDestroy()
@@ -101,7 +115,12 @@ fun HomingMap(
             m.setMinZoomPreference(4.0)
             m.setMaxZoomPreference(18.5)
             m.cameraPosition = CameraPosition.Builder().target(LatLng(info.centerLat, info.centerLon)).zoom(5.2).build()
+            m.addOnMapLongClickListener { point ->
+                longPress(point.latitude, point.longitude)
+                true
+            }
             m.setStyle(Style.Builder().fromJson(styleJson(context, mapFile))) { loaded ->
+                placeLayers.attach(loaded)
                 marker.attach(loaded)
                 partnerMarker.attach(loaded)
                 style = loaded
@@ -124,6 +143,19 @@ fun HomingMap(
         }
     }
 
+    LaunchedEffect(places, occupied, style) {
+        if (style != null) placeLayers.show(places, occupied)
+    }
+
+    LaunchedEffect(focus) {
+        val m = map ?: return@LaunchedEffect
+        val f = focus ?: return@LaunchedEffect
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(f.latitude, f.longitude)).zoom(f.zoom).build()),
+            900,
+        )
+    }
+
     LaunchedEffect(recenterKey) {
         if (recenterKey == 0) return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
@@ -131,6 +163,108 @@ fun HomingMap(
     }
 
     AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+/** Asks the map to fly to a spot; a new [key] repeats it. */
+data class MapFocus(val latitude: Double, val longitude: Double, val zoom: Double = 16.0, val key: Long = System.nanoTime())
+
+/**
+ * Marked places: a soft pink circle with the name. A place someone is at fills a little more,
+ * easing in over a second.
+ */
+private class PlaceLayers {
+    private var circles: GeoJsonSource? = null
+    private var labels: GeoJsonSource? = null
+    private var fill: FillLayer? = null
+    private var occupiedNow: Set<String> = emptySet()
+    private var animator: ValueAnimator? = null
+
+    fun attach(style: Style) {
+        val c = GeoJsonSource("places")
+        val l = GeoJsonSource("place-labels")
+        style.addSource(c)
+        style.addSource(l)
+        val f = FillLayer("places-fill", "places").withProperties(
+            PropertyFactory.fillColor(PINK),
+            PropertyFactory.fillOpacity(0.10f),
+        )
+        style.addLayer(f)
+        style.addLayer(
+            LineLayer("places-outline", "places").withProperties(
+                PropertyFactory.lineColor(BLUSH),
+                PropertyFactory.lineOpacity(0.55f),
+                PropertyFactory.lineWidth(1.2f),
+                PropertyFactory.lineDasharray(arrayOf(2f, 2f)),
+            ),
+        )
+        style.addLayer(
+            SymbolLayer("places-label", "place-labels").withProperties(
+                PropertyFactory.textField(Expression.get("name")),
+                PropertyFactory.textFont(arrayOf("Inter-Medium")),
+                PropertyFactory.textSize(12f),
+                PropertyFactory.textColor(BLUSH),
+                PropertyFactory.textHaloColor("#07070A"),
+                PropertyFactory.textHaloWidth(1.4f),
+                PropertyFactory.textAllowOverlap(false),
+            ),
+        )
+        circles = c
+        labels = l
+        fill = f
+    }
+
+    fun show(places: List<PlaceEntity>, occupied: Set<String>) {
+        circles?.setGeoJson(
+            FeatureCollection.fromFeatures(
+                places.map { place ->
+                    Feature.fromGeometry(circle(place.latitude, place.longitude, place.radiusM.toDouble())).apply {
+                        addStringProperty("id", place.id)
+                    }
+                },
+            ),
+        )
+        labels?.setGeoJson(
+            FeatureCollection.fromFeatures(
+                places.map { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)).apply { addStringProperty("name", it.name) } },
+            ),
+        )
+        if (occupied == occupiedNow) return
+        val entering = occupied - occupiedNow
+        occupiedNow = occupied
+        animator?.cancel()
+        animator = ValueAnimator.ofFloat(if (entering.isEmpty()) 1f else 0f, 1f).apply {
+            duration = 1000
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                fill?.setProperties(
+                    PropertyFactory.fillOpacity(
+                        Expression.switchCase(
+                            Expression.`in`(Expression.get("id"), Expression.literal(occupied.toTypedArray())),
+                            Expression.literal(0.10f + 0.14f * t),
+                            Expression.literal(0.10f),
+                        ),
+                    ),
+                )
+            }
+            start()
+        }
+    }
+
+    fun release() {
+        animator?.cancel()
+    }
+
+    /** A circle of [radiusM] metres as a 64-sided polygon. */
+    private fun circle(lat: Double, lon: Double, radiusM: Double): Polygon {
+        val dLat = radiusM / 111_320.0
+        val dLon = radiusM / (111_320.0 * cos(Math.toRadians(lat)))
+        val ring = (0..64).map { i ->
+            val a = 2 * Math.PI * i / 64
+            Point.fromLngLat(lon + dLon * kotlin.math.sin(a), lat + dLat * cos(a))
+        }
+        return Polygon.fromLngLats(listOf(ring))
+    }
 }
 
 /** Shows both of you if both positions are known, otherwise whoever is known, otherwise the whole map. */

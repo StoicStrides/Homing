@@ -52,6 +52,7 @@ import app.homing.safety.LastGasp
 import app.homing.safety.LostContact
 import app.homing.safety.PartnerAlerts
 import app.homing.safety.SosController
+import app.homing.places.PlaceStore
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -381,13 +382,12 @@ class LocationService : Service() {
         val modeChanged = updatePolicy && policy.onFix(smoothed, battery)
         scope.launch {
             val dao = HomingDatabase.get(this@LocationService).dao()
-            dao.addPoint(
-                LocationPointEntity(
-                    owner = LocationPointEntity.OWNER_ME, time = smoothed.time, latitude = smoothed.latitude,
-                    longitude = smoothed.longitude, accuracyM = smoothed.accuracyM, speedMps = smoothed.speedMps,
-                    batteryPercent = battery, source = source,
-                ),
+            val point = LocationPointEntity(
+                owner = LocationPointEntity.OWNER_ME, time = smoothed.time, latitude = smoothed.latitude,
+                longitude = smoothed.longitude, accuracyM = smoothed.accuracyM, speedMps = smoothed.speedMps,
+                batteryPercent = battery, source = source,
             )
+            dao.addPoint(point)
             if (partnerReady) {
                 dao.addOutbox(
                     OutboxEntity(
@@ -400,6 +400,8 @@ class LocationService : Service() {
                 )
                 peerLink?.kick()
             }
+            // Arrived at or left a marked place? (Sent after the position, so it arrives in that order.)
+            runCatching { PlaceStore.onMyFix(this@LocationService, point) }
             val now = System.currentTimeMillis()
             if (now - lastCleanup > 60 * 60_000L) {
                 lastCleanup = now
@@ -408,6 +410,7 @@ class LocationService : Service() {
                 dao.deleteDiagnosticsBefore(now - 7 * 24L * 60 * 60_000L)
                 dao.deleteOutboxBefore(now - days * 24L * 60 * 60_000L)
                 dao.deleteReceivedBefore(now - days * 24L * 60 * 60_000L)
+                dao.deleteEventsBefore(now - days * 24L * 60 * 60_000L)
             }
         }
         if (modeChanged) restartUpdates()

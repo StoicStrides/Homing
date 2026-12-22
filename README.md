@@ -28,7 +28,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
   so nothing recorded while out of signal is lost
 - Partner's position and status on the map, pause notices, and a loud alert if they use the duress PIN
 
-**Milestone 4: safety** (this branch)
+**Milestone 4: safety**
 - SOS: hold the red button (map, or the quick-settings tile, which works from the lock screen) for
   2 seconds. Location then goes to your partner every 10 seconds, even if sharing is paused, and the
   SOS screen shows when their phone received it. Ending it needs your PIN.
@@ -42,8 +42,17 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Lost-contact alert: tells you when nothing has arrived from your partner's phone for 30 minutes
   (adjustable or off; 5 minutes during their SOS). Their SOS alert sounds like an alarm until opened.
 
-Coming next: direct connection and Bluetooth (3, part 2), places and timeline (5), Walk me home,
-lost phone and widget (6).
+**Milestone 5: places and timeline** (this branch)
+- Long-press the map to mark a place (name and size); places sync to both phones, newest edit wins,
+  and deletions sync too. Each of you chooses which arrivals and departures notify you.
+- Arrivals and departures are worked out on the moving phone from its own GPS, with a margin so a
+  jittery fix at the edge doesn't flip back and forth, and sent to the partner as encrypted events.
+- Status shows where each of you is ("Liv · at Home · 2 min ago"); place circles fill gently when
+  someone's there.
+- Timeline: each day's visits (staying within about 75 m for 5 minutes or more) and journeys, for
+  either of you, over the last 30 days. Tap a visit to see it on the map, or mark an unmarked spot.
+
+Coming next: direct connection and Bluetooth (3, part 2), Walk me home, lost phone and widget (6).
 
 ## The offline map
 
