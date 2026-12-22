@@ -13,8 +13,10 @@ android {
         applicationId = "app.homing"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
+        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // The permanent signing key, supplied by GitHub Actions from encrypted secrets. Every build must be
@@ -89,6 +91,7 @@ dependencies {
     // Biometric 1.1.0 pulls in fragment 1.2.5, which rejects the request codes newer AndroidX uses for
     // permission and activity-result requests (it crashed the QR scanner). Require a current version.
     implementation(libs.androidx.fragment)
+    implementation(libs.maplibre.android)
 
     testImplementation(libs.junit)
 }

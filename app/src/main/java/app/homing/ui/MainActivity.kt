@@ -22,7 +22,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.homing.ui.screens.HomeScreen
+import app.homing.location.LocationService
 import app.homing.ui.screens.LockScreen
+import app.homing.ui.screens.MapScreen
+import app.homing.ui.screens.SettingsExtras
 import app.homing.ui.screens.QrScanner
 import app.homing.ui.screens.SetupScreen
 import app.homing.ui.theme.HomingBackground
@@ -98,6 +101,34 @@ class MainActivity : FragmentActivity() {
                                     onSetDuress = vm::setDuressPin,
                                     onTurnOffDuress = vm::turnOffDuress,
                                     onDismissCrashReport = vm::dismissCrashReport,
+                                    settingsExtras = run {
+                                        val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
+                                        val sharingStatus by LocationService.status.collectAsStateWithLifecycle()
+                                        SettingsExtras(diagnostics, sharingStatus, vm::loadDiagnostics)
+                                    },
+                                    mapContent = { openSettings ->
+                                        val currentPartner = partner ?: return@HomeScreen
+                                        val mapInfo by vm.mapInfo.collectAsStateWithLifecycle()
+                                        val me by vm.myLatestPoint.collectAsStateWithLifecycle()
+                                        val sharing by vm.sharing.collectAsStateWithLifecycle()
+                                        val status by LocationService.status.collectAsStateWithLifecycle()
+                                        val importProgress by vm.importProgress.collectAsStateWithLifecycle()
+                                        val importError by vm.importError.collectAsStateWithLifecycle()
+                                        MapScreen(
+                                            partner = currentPartner,
+                                            mapFile = vm.mapFile,
+                                            mapInfo = mapInfo,
+                                            me = me,
+                                            sharing = sharing,
+                                            status = status,
+                                            importProgress = importProgress,
+                                            importError = importError,
+                                            onImportMap = vm::importMap,
+                                            onEnableSharing = vm::enableSharing,
+                                            onPauseChange = vm::setSharingPaused,
+                                            onOpenSettings = openSettings,
+                                        )
+                                    },
                                 )
                             }
                         }

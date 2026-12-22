@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - name: Prepare signing key
         env:
@@ -37,11 +37,11 @@ jobs:
           echo "Signing certificate:"
           keytool -list -keystore "$key" -storetype PKCS12 -storepass "$HOMING_KEYSTORE_PASSWORD" | grep -i "SHA-256\|SHA256"
       - name: Check the app has no internet access
-        run: ./gradlew verifyNoNetworkAccess
+        run: .github/scripts/gradle.sh verifyNoNetworkAccess
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest
+        run: .github/scripts/gradle.sh testDebugUnitTest
       - name: Build debug APK
-        run: ./gradlew assembleDebug
+        run: .github/scripts/gradle.sh assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: homing-debug-apk

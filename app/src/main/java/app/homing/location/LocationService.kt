@@ -1,0 +1,378 @@
+package app.homing.location
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
+import android.location.GnssStatus
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.PowerManager
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import app.homing.R
+import app.homing.data.DiagnosticEventEntity
+import app.homing.data.HomingDatabase
+import app.homing.data.LocationPointEntity
+import app.homing.data.SharingStateEntity
+import app.homing.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** What the location service is doing, for the app's screens. */
+data class SharingStatus(
+    val running: Boolean = false,
+    val paused: Boolean = false,
+    val mode: MotionMode = MotionMode.MOVING,
+    /** False when location is switched off in the phone's settings. */
+    val gpsEnabled: Boolean = true,
+    /** Satellites the GPS can see, and how many it's using for a fix. */
+    val satellitesInView: Int = 0,
+    val satellitesUsed: Int = 0,
+    val preciseLocation: Boolean = true,
+)
+
+/**
+ * Records this phone's location in the background, using the phone's own GPS only
+ * (never Google's location service, which can send nearby Wi-Fi and cell data to Google).
+ * Fixes are stored in the encrypted database. Nothing is sent anywhere in this version.
+ */
+class LocationService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val policy = LocationPolicy()
+    private lateinit var locationManager: LocationManager
+    private lateinit var sensorManager: SensorManager
+    private var listening = false
+    private var lastCleanup = 0L
+
+    private val gpsListener = LocationListener { location -> onGpsFix(location) }
+    private val passiveListener = LocationListener { location -> onPassiveFix(location) }
+    private var lastStoredTime: Long? = null
+    private val trackFilter = TrackFilter()
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var wakeLock: PowerManager.WakeLock
+    private var gpsAvailable = false
+    private var refining = false
+    private var bestInWindow: Fix? = null
+    private val refineTimeout = Runnable { endRefining(keepBest = true) }
+
+    private val gnssCallback = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            var used = 0
+            for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+            _status.value = _status.value.copy(satellitesInView = status.satelliteCount, satellitesUsed = used)
+        }
+
+        override fun onStopped() {
+            _status.value = _status.value.copy(satellitesInView = 0, satellitesUsed = 0)
+        }
+    }
+
+    private val motionListener = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            if (policy.onMotionDetected()) restartUpdates()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        locationManager = getSystemService(LocationManager::class.java)
+        sensorManager = getSystemService(SensorManager::class.java)
+        wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Homing:gpsWindow")
+        wakeLock.setReferenceCounted(false)
+        createChannel(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val paused = when (intent?.action) {
+            ACTION_PAUSE -> true
+            ACTION_RESUME -> false
+            else -> _status.value.paused
+        }
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, notification(paused), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+        )
+        Watchdog.schedule(this)
+        when (intent?.action) {
+            ACTION_PAUSE, ACTION_RESUME -> {
+                scope.launch {
+                    savePaused(paused)
+                    logEvent(if (paused) DiagnosticsSummary.EVENT_PAUSED else DiagnosticsSummary.EVENT_RESUMED)
+                }
+                applyPaused(paused)
+            }
+            else -> {
+                // Started fresh (app, boot, watchdog or system restart): read the saved pause state.
+                val reason = if (intent?.getStringExtra(EXTRA_REASON) == REASON_WATCHDOG) {
+                    DiagnosticsSummary.EVENT_WATCHDOG_RESTART
+                } else {
+                    DiagnosticsSummary.EVENT_SERVICE_START
+                }
+                scope.launch {
+                    logEvent(reason)
+                    val saved = HomingDatabase.get(this@LocationService).dao().sharingState()?.paused == true
+                    ContextCompat.getMainExecutor(this@LocationService).execute { applyPaused(saved) }
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun applyPaused(paused: Boolean) {
+        _status.value = _status.value.copy(running = true, paused = paused, mode = policy.mode)
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(paused))
+        if (paused) stopUpdates() else restartUpdates()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun restartUpdates() {
+        stopUpdates()
+        gpsAvailable = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) && hasLocationPermission(this)
+        _status.value = _status.value.copy(
+            gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER),
+            preciseLocation = hasLocationPermission(this),
+        )
+        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) return
+        seedFromLastKnown()
+        // Positions the phone has already worked out for other apps. Listening costs no battery
+        // and sends nothing anywhere; it just means Homing doesn't wait for its own GPS fix indoors.
+        locationManager.requestLocationUpdates(
+            LocationManager.PASSIVE_PROVIDER, 30_000L, 0f, passiveListener, Looper.getMainLooper(),
+        )
+        listening = true
+        if (gpsAvailable) {
+            requestGps(policy.intervalMs())
+            locationManager.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
+        }
+        if (policy.mode != MotionMode.MOVING) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.requestTriggerSensor(motionListener, it) }
+        }
+        _status.value = _status.value.copy(mode = policy.mode)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestGps(intervalMs: Long) {
+        locationManager.removeUpdates(gpsListener)
+        locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, intervalMs, 0f, gpsListener, Looper.getMainLooper())
+    }
+
+    private fun stopUpdates() {
+        endRefining(keepBest = false)
+        if (listening) {
+            locationManager.removeUpdates(gpsListener)
+            locationManager.removeUpdates(passiveListener)
+            locationManager.unregisterGnssStatusCallback(gnssCallback)
+        }
+        listening = false
+        sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.cancelTriggerSensor(motionListener, it) }
+    }
+
+    /** Shows the phone's most recent known position straight away, if it's from the last few hours. */
+    @SuppressLint("MissingPermission")
+    private fun seedFromLastKnown() {
+        if (lastStoredTime != null) return
+        val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { provider -> runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() }
+            .map(::toFix)
+        FixFilter.bestSeed(candidates, System.currentTimeMillis())?.let { accept(it, LocationPointEntity.SOURCE_SEED, updatePolicy = false) }
+    }
+
+    private fun toFix(location: Location) = Fix(
+        time = location.time,
+        latitude = location.latitude,
+        longitude = location.longitude,
+        accuracyM = if (location.hasAccuracy()) location.accuracy else 500f,
+        speedMps = if (location.hasSpeed()) location.speed else null,
+    )
+
+    /**
+     * GPS fixes. A good fix (within [GOOD_ACCURACY_M]) is kept straight away. Otherwise GPS stays on
+     * for up to [REFINE_WINDOW_MS], reading every second, and the most accurate reading is kept.
+     */
+    private fun onGpsFix(location: Location) {
+        val fix = toFix(location)
+        if (!refining) {
+            if (fix.accuracyM <= GOOD_ACCURACY_M) accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix)) else startRefining(fix)
+            return
+        }
+        val best = bestInWindow
+        if (best == null || fix.accuracyM < best.accuracyM) bestInWindow = fix
+        if (fix.accuracyM <= GOOD_ACCURACY_M) endRefining(keepBest = true)
+    }
+
+    private fun startRefining(first: Fix) {
+        refining = true
+        bestInWindow = first
+        if (!wakeLock.isHeld) wakeLock.acquire(REFINE_WINDOW_MS + 5_000)
+        requestGps(1_000)
+        handler.postDelayed(refineTimeout, REFINE_WINDOW_MS)
+    }
+
+    private fun endRefining(keepBest: Boolean) {
+        if (!refining) return
+        handler.removeCallbacks(refineTimeout)
+        refining = false
+        val best = bestInWindow
+        bestInWindow = null
+        if (gpsAvailable && listening) requestGps(policy.intervalMs())
+        if (wakeLock.isHeld) wakeLock.release()
+        if (keepBest && best != null) accept(best, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(best))
+    }
+
+    /** Fixes worked out for other apps. Ignores GPS fixes while Homing's own GPS is running, to avoid duplicates. */
+    private fun onPassiveFix(location: Location) {
+        if (gpsAvailable && location.provider == LocationManager.GPS_PROVIDER) return
+        val fix = toFix(location)
+        accept(fix, LocationPointEntity.SOURCE_PASSIVE, FixFilter.affectsPolicy(fix))
+    }
+
+    private fun accept(fix: Fix, source: String, updatePolicy: Boolean) {
+        if (!FixFilter.shouldStore(fix, lastStoredTime)) return
+        val estimate = when (val result = trackFilter.add(fix)) {
+            is TrackFilter.Result.Rejected -> {
+                scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_JUMP) }
+                return
+            }
+            is TrackFilter.Result.Accepted -> result.estimate
+        }
+        lastStoredTime = fix.time
+        val smoothed = fix.copy(latitude = estimate.latitude, longitude = estimate.longitude, accuracyM = estimate.accuracyM)
+        val battery = batteryPercent()
+        val modeChanged = updatePolicy && policy.onFix(smoothed, battery)
+        scope.launch {
+            val dao = HomingDatabase.get(this@LocationService).dao()
+            dao.addPoint(
+                LocationPointEntity(
+                    owner = LocationPointEntity.OWNER_ME, time = smoothed.time, latitude = smoothed.latitude,
+                    longitude = smoothed.longitude, accuracyM = smoothed.accuracyM, speedMps = smoothed.speedMps,
+                    batteryPercent = battery, source = source,
+                ),
+            )
+            val now = System.currentTimeMillis()
+            if (now - lastCleanup > 60 * 60_000L) {
+                lastCleanup = now
+                val days = dao.sharingState()?.historyDays ?: 30
+                dao.deletePointsBefore(now - days * 24L * 60 * 60_000L)
+                dao.deleteDiagnosticsBefore(now - 7 * 24L * 60 * 60_000L)
+            }
+        }
+        if (modeChanged) restartUpdates()
+    }
+
+    private suspend fun logEvent(kind: String) {
+        HomingDatabase.get(this).dao().addDiagnostic(DiagnosticEventEntity(time = System.currentTimeMillis(), kind = kind))
+    }
+
+    private suspend fun savePaused(paused: Boolean) {
+        val dao = HomingDatabase.get(this).dao()
+        val current = dao.sharingState() ?: SharingStateEntity(enabled = true)
+        dao.saveSharingState(SharingStateEntity(enabled = true, paused = paused, historyDays = current.historyDays))
+    }
+
+    private fun batteryPercent(): Int =
+        getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+
+    private fun notification(paused: Boolean): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val toggle = PendingIntent.getService(
+            this, 1,
+            Intent(this, LocationService::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_homing)
+            .setContentTitle(if (paused) "Location sharing paused" else "Sharing your location")
+            .setContentText(if (paused) "Tap Resume to start again." else "Only with your partner, end-to-end encrypted.")
+            .setColor(0xFFF0388F.toInt())
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(open)
+            .addAction(0, if (paused) "Resume" else "Pause", toggle)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopUpdates()
+        handler.removeCallbacksAndMessages(null)
+        _status.value = SharingStatus()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "sharing"
+        private const val NOTIFICATION_ID = 1
+        const val ACTION_PAUSE = "app.homing.PAUSE"
+        const val ACTION_RESUME = "app.homing.RESUME"
+        const val EXTRA_REASON = "reason"
+        const val REASON_WATCHDOG = "watchdog"
+
+        /** A fix this accurate is kept straight away; anything rougher gets a short refining window. */
+        const val GOOD_ACCURACY_M = 15f
+        const val REFINE_WINDOW_MS = 30_000L
+
+        private val _status = MutableStateFlow(SharingStatus())
+        val status: StateFlow<SharingStatus> = _status.asStateFlow()
+
+        fun hasLocationPermission(context: Context) =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        fun hasApproximatePermission(context: Context) =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        fun hasBackgroundPermission(context: Context) =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        fun start(context: Context, action: String? = null, reason: String? = null) {
+            val intent = Intent(context, LocationService::class.java).apply {
+                this.action = action
+                reason?.let { putExtra(EXTRA_REASON, it) }
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, LocationService::class.java))
+        }
+
+        private fun createChannel(context: Context) {
+            val channel = NotificationChannel(CHANNEL_ID, "Location sharing", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shows while Homing is sharing your location."
+                setShowBadge(false)
+            }
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+}

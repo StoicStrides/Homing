@@ -54,11 +54,44 @@ interface HomingDao {
 
     @Insert
     suspend fun addEvent(event: EventEntity)
+
+    @Insert
+    suspend fun addPoint(point: LocationPointEntity)
+
+    @Query("SELECT * FROM location_points WHERE owner = :owner ORDER BY time DESC LIMIT 1")
+    fun latestPointFlow(owner: String): Flow<LocationPointEntity?>
+
+    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :since ORDER BY time")
+    suspend fun pointsSince(owner: String, since: Long): List<LocationPointEntity>
+
+    @Query("DELETE FROM location_points WHERE time < :before")
+    suspend fun deletePointsBefore(before: Long): Int
+
+    @Insert
+    suspend fun addDiagnostic(event: DiagnosticEventEntity)
+
+    @Query("SELECT * FROM diagnostics WHERE time >= :since ORDER BY time")
+    suspend fun diagnosticsSince(since: Long): List<DiagnosticEventEntity>
+
+    @Query("DELETE FROM diagnostics WHERE time < :before")
+    suspend fun deleteDiagnosticsBefore(before: Long)
+
+    @Query("SELECT * FROM sharing_state WHERE id = 0")
+    suspend fun sharingState(): SharingStateEntity?
+
+    @Query("SELECT * FROM sharing_state WHERE id = 0")
+    fun sharingStateFlow(): Flow<SharingStateEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSharingState(state: SharingStateEntity)
 }
 
 @Database(
-    entities = [IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class],
-    version = 3,
+    entities = [
+        IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
+        LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
+    ],
+    version = 5,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -79,6 +112,34 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 4 adds location history and the sharing switch. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `location_points` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`owner` TEXT NOT NULL, `time` INTEGER NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, " +
+                        "`accuracyM` REAL NOT NULL, `speedMps` REAL, `batteryPercent` INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_location_points_owner_time` ON `location_points` (`owner`, `time`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sharing_state` (`id` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, " +
+                        "`paused` INTEGER NOT NULL, `historyDays` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
+        /** Version 5 records where each fix came from, and adds the diagnostics log. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `location_points` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'gps'")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `diagnostics` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`time` INTEGER NOT NULL, `kind` TEXT NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_diagnostics_time` ON `diagnostics` (`time`)")
+            }
+        }
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -90,7 +151,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

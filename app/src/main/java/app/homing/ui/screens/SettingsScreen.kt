@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,6 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.homing.data.PartnerEntity
+import app.homing.location.DiagnosticsSummary
+import app.homing.location.SharingStatus
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.runtime.LaunchedEffect
 import app.homing.security.PinRules
 import app.homing.ui.HomingCard
 import app.homing.ui.PinPad
@@ -41,6 +48,7 @@ private enum class DuressMode { SET, OFF }
 @Composable
 fun SettingsScreen(
     partner: PartnerEntity?,
+    myCode: String?,
     security: SecurityUi,
     biometricAvailable: Boolean,
     onBiometricChange: (Boolean) -> Unit,
@@ -49,6 +57,9 @@ fun SettingsScreen(
     onTurnOffDuress: (mainPin: String, onResult: (String?) -> Unit) -> Unit,
     onUnpair: () -> Unit,
     onBack: () -> Unit,
+    diagnostics: DiagnosticsSummary?,
+    status: SharingStatus,
+    onLoadDiagnostics: () -> Unit,
 ) {
     var duressMode by remember { mutableStateOf<DuressMode?>(null) }
     var confirmUnpair by remember { mutableStateOf(false) }
@@ -67,7 +78,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(8.dp))
@@ -131,6 +142,8 @@ fun SettingsScreen(
             }
         }
 
+        DiagnosticsCard(diagnostics, status, onLoadDiagnostics)
+
         HomingCard(modifier = Modifier.fillMaxWidth()) {
             Text("Privacy", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
@@ -141,11 +154,36 @@ fun SettingsScreen(
             )
         }
 
+        HomingCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Map data", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "© OpenStreetMap contributors, available under the Open Database Licence. Map tiles built with Protomaps.",
+                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+            )
+        }
+
         if (partner != null) {
+            var showCode by remember { mutableStateOf(false) }
             HomingCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Paired with ${partner.displayName}", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Safety number. ${partner.displayName}'s phone should show exactly the same.",
+                    style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                )
+                Spacer(Modifier.height(12.dp))
+                SafetyNumberGrid(partner.safetyNumber)
                 Spacer(Modifier.height(8.dp))
-                QuietButton("Unpair", { confirmUnpair = true }, color = HomingColors.Alert)
+                Row {
+                    QuietButton(if (showCode) "Hide my code" else "Show my code", { showCode = !showCode }, color = HomingColors.Blush)
+                    QuietButton("Unpair", { confirmUnpair = true }, color = HomingColors.Alert)
+                }
+            }
+            if (showCode) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    MyQrCode(myCode, 240)
+                }
             }
         }
 
@@ -224,7 +262,7 @@ private fun DuressPinFlow(
     }
 
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -246,5 +284,43 @@ private fun DuressPinFlow(
         )
         Spacer(Modifier.height(16.dp))
         QuietButton("Cancel", onCancel)
+    }
+}
+
+/** How sharing has been working over the last day. Counts and timings only, never positions. */
+@Composable
+private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus, onLoad: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (open) onLoad() }
+    HomingCard(modifier = Modifier.fillMaxWidth()) {
+        Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "How location sharing has worked over the last 24 hours. Stays on this phone, and never includes where you were.",
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+        )
+        if (open) {
+            Spacer(Modifier.height(12.dp))
+            val gps = when {
+                !status.running -> "Sharing isn't running"
+                status.paused -> "Sharing is paused"
+                !status.gpsEnabled -> "Location is off in phone settings"
+                else -> "GPS now: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked"
+            }
+            val text = (summary?.asText() ?: "Loading…") + "\n" + gps
+            Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(8.dp))
+        }
+        Row {
+            QuietButton(if (open) "Refresh" else "Show", { if (open) onLoad() else open = true; copied = false }, color = HomingColors.Blush)
+            if (open && summary != null) {
+                QuietButton(if (copied) "Copied" else "Copy", {
+                    clipboard.setText(AnnotatedString(summary.asText()))
+                    copied = true
+                })
+            }
+        }
     }
 }

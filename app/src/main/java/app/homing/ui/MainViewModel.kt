@@ -1,6 +1,12 @@
 package app.homing.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import app.homing.data.LocationPointEntity
+import app.homing.data.SharingStateEntity
+import app.homing.location.LocationService
+import app.homing.map.MapFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.homing.CrashLog
@@ -61,6 +67,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val crashReport: StateFlow<String?> = _crashReport.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val sharing: StateFlow<SharingStateEntity?> = repoState.filterNotNull()
+        .flatMapLatest { it.sharing }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val myLatestPoint: StateFlow<LocationPointEntity?> = repoState.filterNotNull()
+        .flatMapLatest { it.myLatestPoint }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _mapInfo = MutableStateFlow<MapFile.Info?>(null)
+    val mapInfo: StateFlow<MapFile.Info?> = _mapInfo.asStateFlow()
+    val mapFile get() = MapFile.location(getApplication<Application>().filesDir)
+
+    /** Map import progress from 0 to 1, or null when not importing. */
+    private val _importProgress = MutableStateFlow<Float?>(null)
+    val importProgress: StateFlow<Float?> = _importProgress.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow<app.homing.location.DiagnosticsSummary?>(null)
+    val diagnostics: StateFlow<app.homing.location.DiagnosticsSummary?> = _diagnostics.asStateFlow()
+
+    fun loadDiagnostics() {
+        viewModelScope.launch { _diagnostics.value = repo.diagnostics(24) }
+    }
+
+    private val _importError = MutableStateFlow<String?>(null)
+    val importError: StateFlow<String?> = _importError.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val partner: StateFlow<PartnerEntity?> = repoState.filterNotNull()
         .flatMapLatest { it.partner }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -70,6 +104,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val repository = withContext(Dispatchers.IO) { HomingRepository(HomingDatabase.get(getApplication()).dao()) }
             repoState.value = repository
             _crashReport.value = withContext(Dispatchers.IO) { CrashLog.read(getApplication()) }
+            _mapInfo.value = withContext(Dispatchers.IO) { MapFile.installed(getApplication<Application>().filesDir) }
             _screen.value = if (repository.isSetUp()) Screen.LOCKED else Screen.SETUP
             if (_screen.value == Screen.LOCKED) refreshLockState()
         }
@@ -210,7 +245,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun importMap(uri: Uri) {
+        if (_importProgress.value != null) return
+        _importError.value = null
+        _importProgress.value = 0f
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val result = try {
+                val size = app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+                } ?: -1L
+                val free = app.filesDir.usableSpace
+                if (size > 0 && size > free - 200L * 1024 * 1024) {
+                    MapFile.Check.Invalid("Not enough space: the map needs ${size / 1_000_000} MB and ${free / 1_000_000} MB is free.")
+                } else {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        MapFile.import(input, size, app.filesDir) { p -> _importProgress.value = p }
+                    } ?: MapFile.Check.Invalid("That file couldn't be opened.")
+                }
+            } catch (e: Exception) {
+                MapFile.Check.Invalid("The map couldn't be copied. Check there's enough free space and try again.")
+            }
+            when (result) {
+                is MapFile.Check.Valid -> _mapInfo.value = result.info
+                is MapFile.Check.Invalid -> _importError.value = result.reason
+            }
+            _importProgress.value = null
+        }
+    }
+
+    /** Called once all location permissions are granted: switches sharing on and starts the service. */
+    fun enableSharing() {
+        viewModelScope.launch {
+            repo.enableSharing()
+            LocationService.start(getApplication())
+        }
+    }
+
+    fun setSharingPaused(paused: Boolean) {
+        LocationService.start(getApplication(), if (paused) LocationService.ACTION_PAUSE else LocationService.ACTION_RESUME)
+    }
+
     private suspend fun enterHome() {
+        val app = getApplication<Application>()
+        if (repo.sharingEnabled() && LocationService.hasLocationPermission(app) && !LocationService.status.value.running) {
+            LocationService.start(app)
+        }
         _myCode.value = repo.myPairingCode()
         refreshSecurity()
         _screen.value = Screen.HOME
