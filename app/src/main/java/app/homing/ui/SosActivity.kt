@@ -229,7 +229,7 @@ private fun HoldButton(onComplete: suspend () -> Unit) {
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     if (started) return@detectTapGestures
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    Buzz.tap()
                     var fill: Job? = null
                     fill = scope.launch {
                         launch { pressScale.animateTo(0.94f, tween(150)) }

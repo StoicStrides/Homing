@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import app.homing.ui.TickOnScroll
 import app.homing.ui.tactile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +70,9 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                 Spacer(Modifier.height(14.dp))
                 Text("Where to?", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val destinations = rememberLazyListState()
+                TickOnScroll(destinations)
+                LazyRow(state = destinations, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(places, key = { it.id }) { place ->
                         SelectChip(place.name, destination == place.id) { destination = place.id }
                     }

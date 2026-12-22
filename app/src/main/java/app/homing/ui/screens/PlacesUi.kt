@@ -1,5 +1,10 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import app.homing.ui.Buzz
+import app.homing.ui.sliderTick
+import app.homing.ui.TickOnScroll
+import app.homing.ui.buzzed
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
@@ -188,6 +193,7 @@ fun MapSheet(
         }
 
         fun settleTo(target: Float) {
+            if (target != y) Buzz.land()
             scope.launch { animate(y, target, animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)) { v, _ -> y = v } }
         }
 
@@ -368,6 +374,8 @@ fun PlaceEditorSheet(
                 value = circle.radiusM.toFloat(),
                 onValueChange = { v ->
                     val radius = (v / 10).roundToInt() * 10
+                    // A faint tick every 10 m, firmer every 100 m, and a click at either end.
+                    sliderTick(radius, circle.radiusM, PlaceStore.MIN_RADIUS_M, PlaceStore.MAX_RADIUS_M, bigEvery = 100)
                     onChange(draft.copy(circles = draft.circles.mapIndexed { i, c -> if (i == draft.selected) c.copy(radiusM = radius) else c }))
                 },
                 valueRange = PlaceStore.MIN_RADIUS_M.toFloat()..PlaceStore.MAX_RADIUS_M.toFloat(),
@@ -408,7 +416,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         Switch(
-            checked = checked, onCheckedChange = onChange,
+            checked = checked, onCheckedChange = buzzed(onChange),
             colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
         )
     }
@@ -468,7 +476,9 @@ fun TimelineSheet(
             Chip("You", owner == LocationPointEntity.OWNER_ME) { owner = LocationPointEntity.OWNER_ME }
         }
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val days = rememberLazyListState()
+        TickOnScroll(days)
+        LazyRow(state = days, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(30) { ago -> Chip(dayLabel(ago), daysAgo == ago) { daysAgo = ago } }
         }
         Spacer(Modifier.height(12.dp))
@@ -550,7 +560,9 @@ private fun FixChooser(places: List<PlaceEntity>, onPlace: (PlaceEntity) -> Unit
     Column(Modifier.fillMaxWidth().padding(start = 28.dp, bottom = 10.dp)) {
         Text("Where were you really?", style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
         Spacer(Modifier.height(6.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val choices = rememberLazyListState()
+        TickOnScroll(choices)
+        LazyRow(state = choices, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(places, key = { _, p -> p.id }) { _, place -> Chip("At ${place.name}", false) { onPlace(place) } }
             item { Chip("Didn't happen", false, onNotThere) }
             if (onNewPlace != null) item { Chip("Real: mark as a new place", false, onNewPlace) }

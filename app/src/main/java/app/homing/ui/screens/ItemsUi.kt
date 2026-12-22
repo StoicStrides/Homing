@@ -1,5 +1,8 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import app.homing.ui.TickOnScroll
+import app.homing.ui.buzzed
 import app.homing.ui.tactile
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -104,7 +107,9 @@ fun holderText(item: ItemEntity, partnerName: String, placeName: (String?) -> St
 /** A compact row of item chips for a person's card. */
 @Composable
 fun ItemChips(items: List<ItemEntity>, pictures: Map<String, Bitmap>, onClick: (ItemEntity) -> Unit) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val state = rememberLazyListState()
+    TickOnScroll(state)
+    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(items, key = { it.id }) { item ->
             Row(
                 Modifier.tactile { onClick(item) }.clip(RoundedCornerShape(50)).background(HomingColors.Surface).border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
@@ -198,7 +203,9 @@ fun ItemEditorSheet(
             }
             if (shown == null) {
                 Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val emojiRow = rememberLazyListState()
+                TickOnScroll(emojiRow)
+                LazyRow(state = emojiRow, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ItemStore.suggestedEmoji) { emoji ->
                         Box(
                             Modifier.tactile { onChange(draft.copy(emoji = emoji)) }.size(42.dp).clip(CircleShape)
@@ -245,7 +252,7 @@ fun ItemEditorSheet(
                     )
                 }
                 Switch(
-                    checked = draft.remind, onCheckedChange = { onChange(draft.copy(remind = it)) },
+                    checked = draft.remind, onCheckedChange = buzzed({ onChange(draft.copy(remind = it)) }),
                     colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
                 )
             }
