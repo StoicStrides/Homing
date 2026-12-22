@@ -208,6 +208,21 @@ interface HomingDao {
     @Query("DELETE FROM items")
     suspend fun clearItems()
 
+    @Query("SELECT * FROM corrections WHERE owner = :owner AND deleted = 0 AND `end` >= :from AND start < :to")
+    suspend fun correctionsBetween(owner: String, from: Long, to: Long): List<CorrectionEntity>
+
+    @Query("SELECT * FROM corrections WHERE id = :id")
+    suspend fun correction(id: String): CorrectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveCorrection(correction: CorrectionEntity)
+
+    @Query("DELETE FROM corrections")
+    suspend fun clearCorrections()
+
+    @Query("DELETE FROM corrections WHERE `end` < :before")
+    suspend fun deleteCorrectionsBefore(before: Long)
+
     @Query("DELETE FROM events WHERE createdAt < :before")
     suspend fun deleteEventsBefore(before: Long)
 }
@@ -217,9 +232,9 @@ interface HomingDao {
         IdentityEntity::class, PartnerEntity::class, LockConfigEntity::class, EventEntity::class,
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
-        PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class,
+        PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class, CorrectionEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -339,6 +354,15 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 11 adds timeline corrections. */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CORRECTIONS_SQL)
+            }
+        }
+        private const val CORRECTIONS_SQL =
+            "CREATE TABLE IF NOT EXISTS `corrections` (`id` TEXT NOT NULL, `owner` TEXT NOT NULL, `start` INTEGER NOT NULL, `end` INTEGER NOT NULL, `placeId` TEXT, `updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
@@ -350,7 +374,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .build()
         }
     }

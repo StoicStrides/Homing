@@ -92,6 +92,7 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                 )
             } else {
                 val destination = places.firstOrNull { it.id == state.walkDestinationId }?.name
+                    ?: if (WalkController.isSpot(state.walkDestinationId)) "the spot you picked" else null
                 Text(
                     (destination?.let { "Heading to $it" } ?: "On your way") + " · started ${time(state.walkStartedAt)}",
                     style = MaterialTheme.typography.titleMedium,
@@ -167,3 +168,47 @@ private fun SelectChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 private fun time(at: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+
+/**
+ * Options for a spot tapped on the map: a marked place or anywhere. Walk me home there, edit or mark
+ * the place, and who's there.
+ */
+@Composable
+fun SpotSheet(
+    latitude: Double,
+    longitude: Double,
+    place: PlaceEntity?,
+    whoIsHere: List<String>,
+    distanceFromMeM: Double?,
+    walkActive: Boolean,
+    onWalk: () -> Unit,
+    onOpenWalk: () -> Unit,
+    onEditPlace: (PlaceEntity) -> Unit,
+    onMarkPlace: () -> Unit,
+    onClose: () -> Unit,
+) {
+    MapSheet(place?.name ?: "This spot", onClose) {
+        Column(Modifier.padding(bottom = 20.dp)) {
+            val details = buildList {
+                addAll(whoIsHere)
+                distanceFromMeM?.let { add(if (it < 1000) "${it.toInt()} m from you" else String.format(java.util.Locale.UK, "%.1f km from you", it / 1000)) }
+            }
+            if (details.isNotEmpty()) {
+                Text(details.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+                Spacer(Modifier.height(12.dp))
+            }
+            if (walkActive) {
+                Text("Walk me home is already on.", style = MaterialTheme.typography.bodyMedium)
+                QuietButton("Open it", onOpenWalk, color = HomingColors.Blush)
+            } else {
+                GradientButton(if (place != null) "Walk me home to ${place.name}" else "Walk me here", onWalk, Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(4.dp))
+            if (place != null) {
+                QuietButton("Edit place", { onEditPlace(place) }, color = HomingColors.Blush)
+            } else {
+                QuietButton("Mark as a place", onMarkPlace, color = HomingColors.Blush)
+            }
+        }
+    }
+}

@@ -38,6 +38,9 @@ interface PeerStore {
 
     /** An item was added, changed (including who has it) or deleted on the partner's phone. */
     suspend fun onItem(message: WireMessage.Item) {}
+
+    /** The partner corrected their timeline. */
+    suspend fun onCorrection(message: WireMessage.Correction) {}
 }
 
 data class LinkStatus(
@@ -240,6 +243,10 @@ class PeerLink(
                     if (store.firstTimeReceived(message.id)) store.onItem(message)
                     active.session.send(WireMessage.Ack(listOf(message.id)))
                 }
+                is WireMessage.Correction -> {
+                    if (store.firstTimeReceived(message.id)) store.onCorrection(message)
+                    active.session.send(WireMessage.Ack(listOf(message.id)))
+                }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
                 WireMessage.Ping -> active.session.send(WireMessage.Pong)
                 WireMessage.Pong, is WireMessage.Unknown -> Unit
@@ -269,6 +276,7 @@ class PeerLink(
             is WireMessage.Place -> m.copy(id = id)
             is WireMessage.Picture -> m.copy(id = id)
             is WireMessage.Item -> m.copy(id = id)
+            is WireMessage.Correction -> m.copy(id = id)
             else -> m
         }
 

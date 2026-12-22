@@ -250,3 +250,18 @@ data class ItemEntity(
         const val HOLDER_NONE = "none"
     }
 }
+
+/**
+ * A timeline correction (see places.Correction). [owner] is whose timeline: "me", or "partner" for
+ * corrections made on the partner's phone. [placeId] null means the positions were wrong and are left out.
+ */
+@Entity(tableName = "corrections")
+data class CorrectionEntity(
+    @PrimaryKey val id: String,
+    val owner: String,
+    val start: Long,
+    val end: Long,
+    val placeId: String?,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+)

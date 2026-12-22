@@ -45,6 +45,22 @@ object WalkController {
     /** Where the walker last was when they counted as moving. Kept in memory; a restart just starts afresh. */
     @Volatile private var anchor: Pair<Double, Double>? = null
 
+    private const val SPOT = "spot:"
+    private const val ARRIVED_AT_SPOT_M = 75.0
+
+    /** A destination that isn't a marked place: a spot picked on the map. */
+    fun spotDestination(latitude: Double, longitude: Double) = "$SPOT$latitude,$longitude"
+
+    fun isSpot(destination: String) = destination.startsWith(SPOT)
+
+    private fun spot(destination: String): Pair<Double, Double>? {
+        if (!isSpot(destination)) return null
+        val parts = destination.removePrefix(SPOT).split(',')
+        val lat = parts.getOrNull(0)?.toDoubleOrNull() ?: return null
+        val lon = parts.getOrNull(1)?.toDoubleOrNull() ?: return null
+        return lat to lon
+    }
+
     fun isWalkEvent(kind: String) = kind.startsWith(START) || kind.startsWith(END) || kind == STILL || kind == OK
 
     suspend fun start(context: Context, destinationId: String?) {
@@ -69,8 +85,14 @@ object WalkController {
         LocationService.kickLink()
     }
 
-    /** A new position during the walk: moving at least 25 m counts as moving. */
+    /** A new position during the walk: moving at least 25 m counts as moving; reaching a spot destination ends it. */
     suspend fun onMyFix(context: Context, point: LocationPointEntity) {
+        spot(SafetyStore.get(context).walkDestinationId)?.let { (lat, lon) ->
+            if (point.accuracyM <= 100 && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
+                end(context, arrived = true)
+                return
+            }
+        }
         val last = anchor
         if (last == null || LocationPolicy.distanceM(last.first, last.second, point.latitude, point.longitude) >= MOVED_M) {
             anchor = point.latitude to point.longitude
@@ -164,7 +186,7 @@ object WalkController {
             kind.startsWith(START) -> {
                 val destination = kind.removePrefix(START)
                 SafetyStore.update(context) { it.copy(partnerWalkActive = true, partnerWalkStartedAt = time, partnerWalkDestinationId = destination) }
-                val place = dao.place(destination)?.takeIf { !it.deleted }?.name
+                val place = dao.place(destination)?.takeIf { !it.deleted }?.name ?: if (isSpot(destination)) "a spot on the map" else null
                 tell(context, "$name started Walk me home", (place?.let { "Heading to $it. " } ?: "") + "Their location updates every 20 seconds.")
             }
             kind.startsWith(END) -> {
