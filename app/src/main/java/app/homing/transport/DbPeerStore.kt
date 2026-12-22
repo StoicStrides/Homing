@@ -18,12 +18,17 @@ class DbPeerStore(
     override suspend fun acknowledge(ids: List<Long>) {
         dao.deleteOutbox(ids)
         PartnerAlerts.onAcknowledged(context, ids)
+        app.homing.safety.LostPhone.onConfirmed(context, outboxIds = ids)
     }
 
     override suspend fun firstTimeReceived(remoteId: Long) =
         dao.markReceived(ReceivedIdEntity(remoteId, clock())) != -1L
 
+    /** Nothing from a phone marked lost is stored: whoever has it now could be sending it. */
+    private suspend fun lost() = app.homing.safety.LostPhone.isLost(dao.partner())
+
     override suspend fun onLocation(message: WireMessage.Location) {
+        if (lost()) return
         dao.addPoint(
             LocationPointEntity(
                 owner = LocationPointEntity.OWNER_PARTNER, time = message.time, latitude = message.latitude,
@@ -31,17 +36,21 @@ class DbPeerStore(
                 batteryPercent = message.batteryPercent, source = message.source,
             ),
         )
+        app.homing.widget.PartnerWidget.refresh(context)
     }
 
     override suspend fun onPlace(message: WireMessage.Place) {
+        if (lost()) return
         app.homing.places.PlaceStore.onRemote(context, message)
     }
 
     override suspend fun onPicture(message: WireMessage.Picture) {
+        if (lost()) return
         app.homing.items.ItemStore.onRemotePicture(context, message)
     }
 
     override suspend fun onItem(message: WireMessage.Item) {
+        if (lost()) return
         app.homing.items.ItemStore.onRemoteItem(context, message)
     }
 

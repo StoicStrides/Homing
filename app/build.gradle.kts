@@ -15,8 +15,8 @@ android {
         applicationId = "app.homing"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.zxing.core)
     // Geometry only (merging a place's circles into one outline); no network code.
     implementation(libs.jts.core)
+    implementation(libs.glance.appwidget)
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)

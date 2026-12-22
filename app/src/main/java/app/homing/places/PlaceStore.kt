@@ -161,6 +161,7 @@ object PlaceStore {
             zones.firstOrNull { it.id == current }?.let { app.homing.items.ItemStore.onLeftPlace(context, it.id, it.name) }
         }
         next?.let { SosController.queue(context, (if (silent) AT else ARRIVE) + it, time + if (current != null) 1000 else 0) }
+        if (next != null && !silent) app.homing.safety.WalkController.onArrived(context, next)
         LocationService.kickLink()
     }
 

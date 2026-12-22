@@ -159,6 +159,21 @@ data class SafetyStateEntity(
     /** The partner's SOS came from their duress PIN, so they may not be able to talk freely. */
     val partnerSosDuress: Boolean = false,
     val lastGaspAt: Long = 0,
+    // Lost or stolen partner phone: an erase request, and when that phone confirmed it.
+    @ColumnInfo(defaultValue = "0") val wipeRequestedAt: Long = 0,
+    @ColumnInfo(defaultValue = "0") val wipeOutboxId: Long = 0,
+    @ColumnInfo(defaultValue = "0") val wipeConfirmedAt: Long = 0,
+    // Walk me home on this phone.
+    @ColumnInfo(defaultValue = "0") val walkActive: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val walkStartedAt: Long = 0,
+    @ColumnInfo(defaultValue = "") val walkDestinationId: String = "",
+    @ColumnInfo(defaultValue = "0") val walkLastMoveAt: Long = 0,
+    /** When "Are you OK?" was asked; 0 if not waiting for an answer. */
+    @ColumnInfo(defaultValue = "0") val walkCheckAskedAt: Long = 0,
+    // The partner's walk.
+    @ColumnInfo(defaultValue = "0") val partnerWalkActive: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val partnerWalkStartedAt: Long = 0,
+    @ColumnInfo(defaultValue = "") val partnerWalkDestinationId: String = "",
 )
 
 /** Where each direction of the emergency-text key ratchet has got to. Exactly one row (id = 0). */

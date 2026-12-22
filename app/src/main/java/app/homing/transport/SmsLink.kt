@@ -48,7 +48,8 @@ object SmsLink {
     /** Seals [payload] and sends it to the partner. Returns false if texts are off or can't be sent. */
     suspend fun send(context: Context, payload: SmsPayload): Boolean {
         val dao = HomingDatabase.get(context).dao()
-        val partner = dao.partner()?.takeIf { it.status == PartnerEntity.STATUS_ACTIVE } ?: return false
+        // A phone marked lost gets nothing more, except the request to erase itself.
+        val partner = dao.partner()?.takeIf { it.status == PartnerEntity.STATUS_ACTIVE || payload.kind == SmsPayload.Kind.WIPE } ?: return false
         val state = SafetyStore.get(context)
         if (!state.textsEnabled) return false
         if (!canSend(context)) return record(context, "Not sent: Homing isn't allowed to send texts")
@@ -114,6 +115,7 @@ object SmsLink {
         SmsPayload.Kind.LAST_GASP -> "low-battery text"
         SmsPayload.Kind.ACK -> "receipt"
         SmsPayload.Kind.TEST -> "test text"
+        SmsPayload.Kind.WIPE -> "erase request"
     }
 }
 

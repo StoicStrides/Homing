@@ -46,6 +46,7 @@ import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.MultiPolygon
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
@@ -82,6 +83,8 @@ fun HomingMap(
     myBadge: Bitmap? = null,
     partnerBadge: Bitmap? = null,
     items: List<MapItem> = emptyList(),
+    /** Routes of walks in progress, as (latitude, longitude) lists. */
+    trails: List<List<Pair<Double, Double>>> = emptyList(),
     onLongPress: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onTap: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onPersonTap: (owner: String) -> Unit = {},
@@ -101,6 +104,7 @@ fun HomingMap(
     var style by remember { mutableStateOf<Style?>(null) }
     val placeLayers = remember { PlaceLayers() }
     val itemLayer = remember { ItemLayer() }
+    val trailLayer = remember { TrailLayer() }
     val marker = remember { MarkerAnimator(LocationPointEntity.OWNER_ME, PINK, dotRadius = 8f, badgeSizeDp = 30f) }
     val partnerMarker = remember { MarkerAnimator(LocationPointEntity.OWNER_PARTNER, BLUSH, dotRadius = 13f, badgeSizeDp = 34f) }
 
@@ -159,6 +163,7 @@ fun HomingMap(
             m.addOnCameraIdleListener { gesture(false) }
             m.setStyle(Style.Builder().fromJson(styleJson(context, mapFile))) { loaded ->
                 placeLayers.attach(loaded)
+                trailLayer.attach(loaded)
                 itemLayer.attach(loaded)
                 marker.attach(loaded)
                 partnerMarker.attach(loaded)
@@ -190,6 +195,10 @@ fun HomingMap(
 
     LaunchedEffect(places, occupied, highlight, style) {
         if (style != null) placeLayers.show(places, occupied, highlight)
+    }
+
+    LaunchedEffect(trails, style) {
+        if (style != null) trailLayer.show(trails)
     }
 
     LaunchedEffect(items, style) {
@@ -350,6 +359,34 @@ internal object PlaceShapes {
         return (0 until union.numGeometries).map { union.getGeometryN(it) }.filterIsInstance<JtsPolygon>().map { p ->
             listOf(ring(p.exteriorRing)) + (0 until p.numInteriorRing).map { ring(p.getInteriorRingN(it)) }
         }
+    }
+}
+
+/** The route of a walk in progress: a soft pink line under the people. */
+private class TrailLayer {
+    private var source: GeoJsonSource? = null
+
+    fun attach(style: Style) {
+        val src = GeoJsonSource("trails")
+        style.addSource(src)
+        style.addLayer(
+            LineLayer("trails-line", "trails").withProperties(
+                PropertyFactory.lineColor(PINK),
+                PropertyFactory.lineOpacity(0.75f),
+                PropertyFactory.lineWidth(4f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            ),
+        )
+        source = src
+    }
+
+    fun show(trails: List<List<Pair<Double, Double>>>) {
+        source?.setGeoJson(
+            FeatureCollection.fromFeatures(
+                trails.map { trail -> Feature.fromGeometry(LineString.fromLngLats(trail.map { Point.fromLngLat(it.second, it.first) })) },
+            ),
+        )
     }
 }
 

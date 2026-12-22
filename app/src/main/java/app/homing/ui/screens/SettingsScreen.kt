@@ -184,6 +184,7 @@ fun SettingsScreen(
                     QuietButton(if (showCode) "Hide my code" else "Show my code", { showCode = !showCode }, color = HomingColors.Blush)
                     QuietButton("Unpair", { confirmUnpair = true }, color = HomingColors.Alert)
                 }
+                LostPhoneControls(partner)
             }
             if (showCode) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {

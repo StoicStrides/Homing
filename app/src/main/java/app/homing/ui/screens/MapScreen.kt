@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import app.homing.data.SafetyStore
+import app.homing.data.HomingDatabase
 import android.graphics.Bitmap
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.animation.core.tween
@@ -140,6 +142,19 @@ fun MapScreen(
     val pictures by produceState(emptyMap<String, Bitmap>(), pictureRows) {
         value = withContext(Dispatchers.Default) { pictureRows.mapNotNull { row -> Pictures.decode(row.image)?.let { row.key to it } }.toMap() }
     }
+    val safety by remember { SafetyStore.flow(app) }.collectAsState(initial = null)
+    // The routes of walks in progress, drawn as a line.
+    val trails by produceState(emptyList<List<Pair<Double, Double>>>(), safety?.walkActive, safety?.partnerWalkActive, me?.time, partnerPoint?.time) {
+        val s = safety
+        value = if (s == null) emptyList() else withContext(Dispatchers.IO) {
+            val dao = HomingDatabase.get(app).dao()
+            val now = System.currentTimeMillis() + 60_000
+            listOfNotNull(
+                if (s.walkActive) dao.pointsBetween(LocationPointEntity.OWNER_ME, s.walkStartedAt - 60_000, now) else null,
+                if (s.partnerWalkActive) dao.pointsBetween(LocationPointEntity.OWNER_PARTNER, s.partnerWalkStartedAt - 60_000, now) else null,
+            ).map { points -> points.map { it.latitude to it.longitude } }.filter { it.size >= 2 }
+        }
+    }
     var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
     var focus by remember { mutableStateOf<MapFocus?>(null) }
     var dragging by remember { mutableStateOf(false) }
@@ -185,6 +200,7 @@ fun MapScreen(
                 myBadge = myBadge,
                 partnerBadge = partnerBadge,
                 items = mapItems,
+                trails = trails,
                 onLongPress = { lat, lon ->
                     val current = panel
                     panel = when {
@@ -207,6 +223,7 @@ fun MapScreen(
         SafetyBanners(
             partner, unlockedWithDuress,
             Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            onOpenWalk = { panel = PlacePanel.Walk },
         )
 
         AnimatedContent(
@@ -242,6 +259,7 @@ fun MapScreen(
                                 menuOpen, { menuOpen = false },
                                 listOf(
                                     "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
+                                    "Walk me home" to { panel = PlacePanel.Walk },
                                     "Timeline" to { panel = PlacePanel.Timeline },
                                     "Places" to { panel = PlacePanel.Places },
                                     "Items" to { panel = PlacePanel.Items },
@@ -320,6 +338,7 @@ fun MapScreen(
                         )
                     }
                 }
+                PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName) { panel = PlacePanel.None } }
                 PlacePanel.Items -> ItemsSheet(
                     items, pictures, partner.displayName, ::placeName,
                     onEdit = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },

@@ -59,6 +59,7 @@ import app.homing.R
 import app.homing.data.PartnerEntity
 import app.homing.data.SafetyStateEntity
 import app.homing.data.SafetyStore
+import app.homing.safety.LostPhone
 import app.homing.safety.SosController
 import app.homing.safety.SosTileService
 import app.homing.transport.SmsLink
@@ -102,7 +103,7 @@ fun SosMapButton() {
  * the duress PIN (shown only after unlocking with the main PIN).
  */
 @Composable
-fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier: Modifier = Modifier) {
+fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier: Modifier = Modifier, onOpenWalk: () -> Unit = {}) {
     val context = LocalContext.current
     val state = safetyState() ?: return
     val name = partner.displayName
@@ -112,6 +113,16 @@ fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier:
                 title = if (state.partnerSosDuress) "$name may need help" else "$name sent an SOS",
                 body = "Since ${time(state.partnerSosStartedAt)}. Their location updates every 10 seconds." +
                     if (state.partnerSosDuress) " They used their duress PIN, so they may not be able to talk freely." else "",
+            )
+        }
+        AnimatedVisibility(state.partnerWalkActive && !state.partnerSosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            WalkBanner("$name is walking home", "Since ${time(state.partnerWalkStartedAt)}. Their location updates every 20 seconds.")
+        }
+        AnimatedVisibility(state.walkActive && !state.sosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            WalkBanner(
+                if (state.walkCheckAskedAt != 0L) "Are you OK? Tap to answer" else "Walk me home is on",
+                if (state.walkCheckAskedAt != 0L) "An SOS goes off soon unless you answer." else "$name sees you every 20 seconds. Tap to end it.",
+                onOpenWalk,
             )
         }
         val ownVisible = state.sosActive && !state.sosSilent
@@ -130,6 +141,29 @@ fun SafetyBanners(partner: PartnerEntity, unlockedWithDuress: Boolean, modifier:
                 onClick = { SosActivity.open(context, showSilent = true) },
             )
         }
+    }
+}
+
+@Composable
+private fun WalkBanner(title: String, body: String, onClick: (() -> Unit)? = null) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .shadow(14.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
+            .border(1.dp, HomingColors.Pink.copy(alpha = 0.45f), shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(HomingColors.Pink))
+            Spacer(Modifier.width(10.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium, color = HomingColors.Text)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
     }
 }
 
@@ -305,3 +339,55 @@ private fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 private fun time(at: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+
+/** "Lost or stolen?" for the partner's phone: stop sharing with it, and optionally erase Homing on it. */
+@Composable
+fun LostPhoneControls(partner: PartnerEntity) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val state = safetyState() ?: return
+    var asking by remember { mutableStateOf(false) }
+    val name = partner.displayName
+    if (LostPhone.isLost(partner)) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "$name's phone is marked lost. Nothing is sent to it, and nothing from it is trusted." +
+                when {
+                    state.wipeConfirmedAt > 0 -> " It confirmed the erase at ${time(state.wipeConfirmedAt)}."
+                    state.wipeRequestedAt > 0 -> " Erasing Homing on it as soon as it connects or gets a text."
+                    else -> ""
+                } + " To share again, unpair and pair in person.",
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.Alert,
+        )
+        return
+    }
+    QuietButton("$name's phone is lost or stolen", { asking = true }, color = HomingColors.Alert)
+    if (asking) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = false },
+            containerColor = HomingColors.SurfaceRaised,
+            title = { Text("Is $name's phone lost or stolen?") },
+            text = {
+                Text(
+                    "Homing will stop sending your location to it straight away and ignore anything from it. " +
+                        "You can also erase Homing on it: its keys, history, places and pictures are deleted the next time it " +
+                        "connects or receives a text, and it confirms here if it can. Do this with $name if you can.",
+                )
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    androidx.compose.material3.TextButton({
+                        asking = false
+                        scope.launch { LostPhone.markLost(app, erase = true) }
+                    }) { Text("Stop sharing and erase it", color = HomingColors.Alert) }
+                    androidx.compose.material3.TextButton({
+                        asking = false
+                        scope.launch { LostPhone.markLost(app, erase = false) }
+                    }) { Text("Just stop sharing", color = HomingColors.Blush) }
+                    androidx.compose.material3.TextButton({ asking = false }) { Text("Cancel", color = HomingColors.TextMuted) }
+                }
+            },
+        )
+    }
+}
