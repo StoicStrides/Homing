@@ -33,7 +33,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +68,9 @@ import app.homing.data.SharingStateEntity
 import app.homing.location.LocationService
 import app.homing.location.MotionMode
 import app.homing.location.SharingStatus
+import app.homing.transport.LinkStatus
+import app.homing.transport.OnionKeys
+import app.homing.transport.TorLink
 import app.homing.map.HomingMap
 import app.homing.map.MapFile
 import app.homing.ui.GradientButton
@@ -77,6 +86,12 @@ fun MapScreen(
     mapFile: File,
     mapInfo: MapFile.Info?,
     me: LocationPointEntity?,
+    partnerPoint: LocationPointEntity?,
+    partnerPaused: Boolean,
+    link: LinkStatus,
+    torState: TorLink.State,
+    myCode: String?,
+    onScanPartner: () -> Unit,
     sharing: SharingStateEntity?,
     status: SharingStatus,
     importProgress: Float?,
@@ -89,32 +104,54 @@ fun MapScreen(
     var recenter by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
         if (mapInfo != null) {
-            HomingMap(mapFile, mapInfo, me, recenter, Modifier.fillMaxSize())
+            HomingMap(mapFile, mapInfo, me, partnerPoint, partner.displayName, recenter, Modifier.fillMaxSize())
         } else {
             AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
 
-        // Top bar: settings and recentre.
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            RoundButton("⚙", "Settings", onOpenSettings)
-            if (mapInfo != null) RoundButton("◎", "Centre on me") { recenter++ }
+        // Settings, top left. The map's compass (shown only when the map is rotated) sits top right.
+        Box(Modifier.statusBarsPadding().padding(16.dp)) {
+            RoundButton("Settings", onOpenSettings) {
+                Icon(Icons.Outlined.Settings, contentDescription = null, tint = HomingColors.Text, modifier = Modifier.size(22.dp))
+            }
         }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)) {
-            if (sharing?.enabled != true || !LocationService.hasLocationPermission(LocalContext.current)) {
-                SharingSetupCard(onEnableSharing)
-            } else {
-                StatusPanel(partner, me, status, onPauseChange)
+            if (mapInfo != null) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.CenterEnd) {
+                    RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
+                }
+            }
+            val context = LocalContext.current
+            when {
+                sharing?.enabled != true || !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context)) ->
+                    SharingSetupCard(onEnableSharing)
+                OnionKeys.parse(partner.onionAddress) == null -> ConnectPhonesCard(partner, myCode, onScanPartner)
+                else -> StatusPanel(partner, me, partnerPoint, partnerPaused, link, torState, status, onPauseChange)
             }
         }
     }
 }
 
+/** A location crosshair: a ring with four ticks and a centre dot. */
 @Composable
-private fun RoundButton(symbol: String, label: String, onClick: () -> Unit) {
+private fun CrosshairIcon() {
+    Canvas(Modifier.size(22.dp)) {
+        val c = center
+        val r = size.minDimension * 0.30f
+        val stroke = size.minDimension * 0.09f
+        drawCircle(HomingColors.Text, radius = r, center = c, style = Stroke(stroke))
+        drawCircle(HomingColors.Pink, radius = r * 0.38f, center = c)
+        val tick = size.minDimension * 0.5f
+        drawLine(HomingColors.Text, Offset(c.x, c.y - tick), Offset(c.x, c.y - r), stroke)
+        drawLine(HomingColors.Text, Offset(c.x, c.y + r), Offset(c.x, c.y + tick), stroke)
+        drawLine(HomingColors.Text, Offset(c.x - tick, c.y), Offset(c.x - r, c.y), stroke)
+        drawLine(HomingColors.Text, Offset(c.x + r, c.y), Offset(c.x + tick, c.y), stroke)
+    }
+}
+
+@Composable
+private fun RoundButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
     Box(
         Modifier
             .size(48.dp)
@@ -125,11 +162,37 @@ private fun RoundButton(symbol: String, label: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Text(symbol, fontSize = 20.sp, color = HomingColors.Text) }
+    ) { icon() }
+}
+
+/** One more scan after updating, so each phone learns the other's private onion address. */
+@Composable
+private fun ConnectPhonesCard(partner: PartnerEntity, myCode: String?, onScan: () -> Unit) {
+    HomingCard(modifier = Modifier.fillMaxWidth(), glow = true) {
+        Text("Connect your phones", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Homing can now send your locations to each other. Hold your phones together once more: each of you scans the other's code.",
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+        )
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { MyQrCode(myCode, 180) }
+        Spacer(Modifier.height(16.dp))
+        GradientButton("Scan ${partner.displayName}'s code", onScan, Modifier.fillMaxWidth())
+    }
 }
 
 @Composable
-private fun StatusPanel(partner: PartnerEntity, me: LocationPointEntity?, status: SharingStatus, onPauseChange: (Boolean) -> Unit) {
+private fun StatusPanel(
+    partner: PartnerEntity,
+    me: LocationPointEntity?,
+    partnerPoint: LocationPointEntity?,
+    partnerPaused: Boolean,
+    link: LinkStatus,
+    torState: TorLink.State,
+    status: SharingStatus,
+    onPauseChange: (Boolean) -> Unit,
+) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
     var shown by remember { mutableStateOf(false) }
@@ -137,6 +200,10 @@ private fun StatusPanel(partner: PartnerEntity, me: LocationPointEntity?, status
 
     AnimatedVisibility(shown, enter = slideInVertically { it / 2 } + fadeIn()) {
         HomingCard(modifier = Modifier.fillMaxWidth()) {
+            PartnerRow(partner, partnerPoint, partnerPaused, link, torState, now)
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(HomingColors.Outline))
+            Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LiveDot(active = !status.paused && status.running)
                 Spacer(Modifier.width(12.dp))
@@ -156,13 +223,66 @@ private fun StatusPanel(partner: PartnerEntity, me: LocationPointEntity?, status
                 }
                 QuietButton(if (status.paused) "Resume" else "Pause", { onPauseChange(!status.paused) }, color = HomingColors.Blush)
             }
-            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun PartnerRow(
+    partner: PartnerEntity,
+    point: LocationPointEntity?,
+    paused: Boolean,
+    link: LinkStatus,
+    torState: TorLink.State,
+    now: Long,
+) {
+    val connected = link.state == LinkStatus.State.CONNECTED
+    val lastHeard = listOfNotNull(link.lastContact, point?.time).maxOrNull()
+    val silentMin = lastHeard?.let { (now - it) / 60_000 }
+    val lostContact = !connected && silentMin != null && silentMin >= LOST_CONTACT_MIN && !paused
+
+    val headline = when {
+        paused -> "${partner.displayName} paused sharing"
+        point != null -> "${partner.displayName} · ${ago(point.time, now)}"
+        else -> partner.displayName
+    }
+    val detail = when {
+        lostContact -> "No contact for ${duration(silentMin!!)}. Their phone may be off or out of signal."
+        connected -> "Connected privately" + (point?.let { " · ${it.batteryPercent}% battery" } ?: "")
+        torState == TorLink.State.STARTING -> "Connecting to the Tor network…"
+        torState == TorLink.State.FAILED -> "Couldn't reach the Tor network. Retrying every minute."
+        point == null -> "Waiting for ${partner.displayName}'s phone to connect"
+        else -> "Last contact ${ago(lastHeard!!, now)} · reconnecting"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(28.dp).clip(CircleShape).background(if (lostContact) HomingColors.Alert else HomingColors.Blush),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(partner.displayName.take(1).uppercase(), color = HomingColors.Midnight, style = MaterialTheme.typography.labelLarge)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(headline, style = MaterialTheme.typography.titleMedium)
             Text(
-                "${partner.displayName}'s location appears here once phones can talk to each other (the next update).",
-                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                detail, style = MaterialTheme.typography.bodyMedium,
+                color = if (lostContact) HomingColors.Alert else HomingColors.TextMuted,
             )
         }
     }
+}
+
+private const val LOST_CONTACT_MIN = 30L
+
+private fun ago(time: Long, now: Long): String {
+    val mins = ((now - time) / 60_000).coerceAtLeast(0)
+    return if (mins < 1) "just now" else "${duration(mins)} ago"
+}
+
+private fun duration(mins: Long): String = when {
+    mins < 60 -> "$mins min"
+    mins < 24 * 60 -> "${mins / 60} h ${mins % 60} min"
+    else -> "${mins / (24 * 60)} days"
 }
 
 private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatus): String {

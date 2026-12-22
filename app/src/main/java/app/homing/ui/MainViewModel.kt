@@ -76,6 +76,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .flatMapLatest { it.myLatestPoint }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val partnerLatestPoint: StateFlow<LocationPointEntity?> = repoState.filterNotNull()
+        .flatMapLatest { it.partnerLatestPoint }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val partnerPaused: StateFlow<Boolean> = repoState.filterNotNull()
+        .flatMapLatest { it.partnerPaused }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _mapInfo = MutableStateFlow<MapFile.Info?>(null)
     val mapInfo: StateFlow<MapFile.Info?> = _mapInfo.asStateFlow()
     val mapFile get() = MapFile.location(getApplication<Application>().filesDir)
@@ -194,6 +204,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.confirmPairing(ready.payload, ready.safetyNumber)
             _scan.value = null
+            _myCode.value = repo.myPairingCode()
         }
     }
 
@@ -288,6 +299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun enterHome() {
         val app = getApplication<Application>()
+        LocationService.kickLink()
         if (repo.sharingEnabled() && LocationService.hasLocationPermission(app) && !LocationService.status.value.running) {
             LocationService.start(app)
         }

@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.homing.security.PinRules
 import app.homing.ui.HomingCard
 import app.homing.ui.PinPad
@@ -149,7 +150,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(4.dp))
             Text(
                 "Homing never sends your data to any company or server, including the makers of the tools used to build it. " +
-                    "This version has no internet access at all. Later versions talk only to your partner's phone, end-to-end encrypted.",
+                    "It talks only to your partner's phone, end-to-end encrypted, through the Tor network, so neither phone learns " +
+                    "the other's IP address and no one in between can read or link your messages.",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
         }
@@ -294,6 +296,13 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(open) { if (open) onLoad() }
+    val link by app.homing.location.LocationService.link.collectAsStateWithLifecycle()
+    val torDetail by app.homing.location.LocationService.torDetail.collectAsStateWithLifecycle()
+    val addresses by app.homing.location.LocationService.addresses.collectAsStateWithLifecycle()
+    val selfTest by app.homing.location.LocationService.selfTest.collectAsStateWithLifecycle()
+    var refresh by remember { mutableStateOf(0) }
+    val torLog = remember(open, refresh, selfTest, link) { app.homing.location.LocationService.torLog() }
+    val connection = connectionText(link, torDetail, addresses, selfTest, torLog)
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
@@ -309,7 +318,7 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
                 !status.gpsEnabled -> "Location is off in phone settings"
                 else -> "GPS now: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked"
             }
-            val text = (summary?.asText() ?: "Loading…") + "\n" + gps
+            val text = (summary?.asText() ?: "Loading…") + "\n" + gps + "\n\n" + connection
             Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
         }
@@ -317,10 +326,42 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
             QuietButton(if (open) "Refresh" else "Show", { if (open) onLoad() else open = true; copied = false }, color = HomingColors.Blush)
             if (open && summary != null) {
                 QuietButton(if (copied) "Copied" else "Copy", {
-                    clipboard.setText(AnnotatedString(summary.asText()))
+                    clipboard.setText(AnnotatedString(summary.asText() + "\n\n" + connection))
                     copied = true
                 })
+                QuietButton("Test connection", { app.homing.location.LocationService.checkConnection(); refresh++ })
             }
+        }
+    }
+}
+
+/** The connection to the partner's phone, for diagnostics. No locations; onion addresses shortened. */
+private fun connectionText(
+    link: app.homing.transport.LinkStatus,
+    torDetail: String,
+    addresses: Pair<String, String>?,
+    selfTest: String,
+    torLog: List<String>,
+): String {
+    val now = System.currentTimeMillis()
+    fun ago(t: Long?) = t?.let { "${((now - it) / 60_000).coerceAtLeast(0)} min ago" } ?: "never"
+    return buildString {
+        appendLine("Connection to partner")
+        appendLine("Tor: $torDetail")
+        appendLine("Link: ${link.state.name.lowercase()}, last contact ${ago(link.lastContact)}")
+        appendLine("Attempts out: ${link.attempts} (last ${ago(link.lastAttemptAt)}); incoming: ${link.incoming}; handshake failures: ${link.handshakeFailures}")
+        appendLine("Last problem: ${link.lastError ?: "none"}")
+        append(
+            addresses?.let { (mine, partner) -> "Onion: mine ${mine}…, partner's ${partner}… (should be the other way round on their phone)" }
+                ?: "Onion: not set up",
+        )
+        appendLine()
+        append("Self-test (own onion through Tor): $selfTest")
+        if (torLog.isNotEmpty()) {
+            appendLine()
+            appendLine()
+            appendLine("Tor log (latest):")
+            append(torLog.joinToString("\n"))
         }
     }
 }

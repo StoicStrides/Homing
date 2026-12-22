@@ -36,8 +36,8 @@ jobs:
           echo "HOMING_KEY_ALIAS=$alias" >> "$GITHUB_ENV"
           echo "Signing certificate:"
           keytool -list -keystore "$key" -storetype PKCS12 -storepass "$HOMING_KEYSTORE_PASSWORD" | grep -i "SHA-256\|SHA256"
-      - name: Check the app has no internet access
-        run: .github/scripts/gradle.sh verifyNoNetworkAccess
+      - name: Check privacy rules
+        run: .github/scripts/gradle.sh verifyPrivacy
       - name: Unit tests
         run: .github/scripts/gradle.sh testDebugUnitTest
       - name: Build debug APK
