@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.tactile
 import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
@@ -87,12 +88,12 @@ private fun safetyState(): SafetyStateEntity? {
 fun SosMapButton() {
     val context = LocalContext.current
     Box(
-        Modifier
+        Modifier.tactile { SosActivity.open(context) }
             .size(48.dp)
             .shadow(12.dp, CircleShape, ambientColor = HomingColors.Alert, spotColor = HomingColors.Alert)
             .clip(CircleShape)
             .background(Brush.radialGradient(listOf(Color(0xFFFF6B6D), HomingColors.Alert)))
-            .clickable { SosActivity.open(context) }
+            
             .semantics { contentDescription = "SOS" },
         contentAlignment = Alignment.Center,
     ) {
@@ -160,12 +161,12 @@ private fun WalkBanner(title: String, body: String, onClick: (() -> Unit)? = nul
     val shape = RoundedCornerShape(22.dp)
     Column(
         Modifier
+            .then(if (onClick != null) Modifier.tactile(onClick = onClick) else Modifier)
             .fillMaxWidth()
             .shadow(14.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
             .border(1.dp, HomingColors.Pink.copy(alpha = 0.45f), shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -183,12 +184,12 @@ private fun AlertBanner(title: String, body: String, onClick: (() -> Unit)? = nu
     val shape = RoundedCornerShape(22.dp)
     Column(
         Modifier
+            .then(if (onClick != null) Modifier.tactile(onClick = onClick) else Modifier)
             .fillMaxWidth()
             .shadow(18.dp, shape, ambientColor = HomingColors.Alert, spotColor = HomingColors.Alert)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(Color(0xFF3A1416), Color(0xFF240C0E))))
             .border(1.dp, HomingColors.Alert.copy(alpha = 0.5f), shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -340,11 +341,11 @@ private fun testLine(state: SafetyStateEntity, name: String): String? {
 private fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Box(
-        Modifier
+        Modifier.tactile(onClick = onClick)
             .clip(shape)
             .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.SurfaceRaised, HomingColors.SurfaceRaised)))
             .border(1.dp, HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text)

@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.tactile
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -106,8 +107,8 @@ fun ItemChips(items: List<ItemEntity>, pictures: Map<String, Bitmap>, onClick: (
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(items, key = { it.id }) { item ->
             Row(
-                Modifier.clip(RoundedCornerShape(50)).background(HomingColors.Surface).border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
-                    .clickable { onClick(item) }.padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                Modifier.tactile { onClick(item) }.clip(RoundedCornerShape(50)).background(HomingColors.Surface).border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
+                    .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Avatar(pictures[ItemStore.itemKey(item.id)], item.emoji, 26.dp, HomingColors.SurfaceRaised)
@@ -139,8 +140,8 @@ fun ItemsSheet(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             items(items, key = { it.id }) { item ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(HomingColors.Surface)
-                        .border(1.dp, HomingColors.Outline, RoundedCornerShape(20.dp)).clickable { onEdit(item) }.padding(12.dp),
+                    Modifier.tactile { onEdit(item) }.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(HomingColors.Surface)
+                        .border(1.dp, HomingColors.Outline, RoundedCornerShape(20.dp)).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Avatar(pictures[ItemStore.itemKey(item.id)], item.emoji, 40.dp, HomingColors.SurfaceRaised)
@@ -200,9 +201,9 @@ fun ItemEditorSheet(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ItemStore.suggestedEmoji) { emoji ->
                         Box(
-                            Modifier.size(42.dp).clip(CircleShape)
+                            Modifier.tactile { onChange(draft.copy(emoji = emoji)) }.size(42.dp).clip(CircleShape)
                                 .background(if (emoji == draft.emoji) Brush.linearGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
-                                .clickable { onChange(draft.copy(emoji = emoji)) },
+                                ,
                             contentAlignment = Alignment.Center,
                         ) { Text(emoji, fontSize = 20.sp) }
                     }
@@ -262,10 +263,10 @@ fun ItemEditorSheet(
 private fun HolderChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Box(
-        Modifier.clip(shape)
+        Modifier.tactile(onClick = onClick).clip(shape)
             .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
             .border(1.dp, HomingColors.Outline, shape)
-            .clickable(onClick = onClick)
+            
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) { Text(label, style = MaterialTheme.typography.labelLarge, color = HomingColors.Text, maxLines = 1) }
 }
