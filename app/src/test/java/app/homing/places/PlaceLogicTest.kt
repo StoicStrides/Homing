@@ -11,6 +11,8 @@ import org.junit.Test
 class PlaceLogicTest {
     private val home = Zone("home", "Home", 51.5000, -0.1200, 100)
     private val work = Zone("work", "Work", 51.5200, -0.1000, 150)
+    private val Zone.latitude get() = circles[0].latitude
+    private val Zone.longitude get() = circles[0].longitude
     private val zones = listOf(home, work)
     private val min = 60_000L
 

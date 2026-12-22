@@ -48,31 +48,58 @@ object PlaceStore {
 
     fun presenceFlow(context: Context) = HomingDatabase.get(context).dao().presenceFlow()
 
-    fun zoneOf(place: PlaceEntity) = Zone(place.id, place.name, place.latitude, place.longitude, place.radiusM)
+    fun circlesOf(place: PlaceEntity): List<Circle> =
+        listOf(Circle(place.latitude, place.longitude, place.radiusM)) + Circle.decode(place.extraAreas)
 
-    /** Adds or edits a place (keeping the other fields of an existing one), and shares it. */
+    fun zoneOf(place: PlaceEntity) = Zone(place.id, place.name, circlesOf(place))
+
+    /** Builds a place record from its circles (the first is stored in the main columns). */
+    fun entity(
+        id: String,
+        name: String,
+        circles: List<Circle>,
+        updatedAt: Long,
+        notifyArrive: Boolean,
+        notifyLeave: Boolean,
+        deleted: Boolean = false,
+    ): PlaceEntity {
+        val clean = circles.take(Circle.MAX_PER_PLACE).map { it.copy(radiusM = it.radiusM.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M)) }
+        val first = clean.first()
+        return PlaceEntity(
+            id = id, name = name.trim().take(MAX_NAME).ifEmpty { "Place" },
+            latitude = first.latitude, longitude = first.longitude, radiusM = first.radiusM,
+            updatedAt = updatedAt, deleted = deleted,
+            notifyArrive = notifyArrive, notifyLeave = notifyLeave,
+            extraAreas = Circle.encode(clean.drop(1)),
+        )
+    }
+
+    /** Adds or edits a place, and shares it. */
     suspend fun save(
         context: Context,
         id: String?,
         name: String,
-        latitude: Double,
-        longitude: Double,
-        radiusM: Int,
+        circles: List<Circle>,
         notifyArrive: Boolean,
         notifyLeave: Boolean,
     ): PlaceEntity {
-        val place = PlaceEntity(
-            id = id ?: UUID.randomUUID().toString(),
-            name = name.trim().take(MAX_NAME).ifEmpty { "Place" },
-            latitude = latitude, longitude = longitude,
-            radiusM = radiusM.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M),
-            updatedAt = System.currentTimeMillis(),
-            notifyArrive = notifyArrive, notifyLeave = notifyLeave,
-        )
+        require(circles.isNotEmpty())
+        val place = entity(id ?: UUID.randomUUID().toString(), name, circles, System.currentTimeMillis(), notifyArrive, notifyLeave)
         HomingDatabase.get(context).dao().savePlace(place)
         share(context, place)
         recheckMe(context)
         return place
+    }
+
+    /**
+     * Combines two places into [keep], with both places' circles (at most 8 in all). The name and alerts
+     * come from [detailsFrom], which is one of the two. The other place is deleted on both phones.
+     */
+    suspend fun combine(context: Context, keep: PlaceEntity, other: PlaceEntity, detailsFrom: PlaceEntity) {
+        val circles = circlesOf(keep) + circlesOf(other)
+        require(circles.size <= Circle.MAX_PER_PLACE)
+        delete(context, other.id)
+        save(context, keep.id, detailsFrom.name, circles, detailsFrom.notifyArrive, detailsFrom.notifyLeave)
     }
 
     /** Deletes a place on both phones. */
@@ -91,10 +118,10 @@ object PlaceStore {
         val local = dao.place(message.placeId)
         if (local != null && !newer(message, local)) return@withLock
         dao.savePlace(
-            PlaceEntity(
-                id = message.placeId, name = message.name.take(MAX_NAME), latitude = message.latitude, longitude = message.longitude,
-                radiusM = message.radiusM.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M), updatedAt = message.updatedAt, deleted = message.deleted,
-                notifyArrive = local?.notifyArrive ?: true, notifyLeave = local?.notifyLeave ?: false,
+            entity(
+                message.placeId, message.name, listOf(Circle(message.latitude, message.longitude, message.radiusM)) + message.extraAreas,
+                message.updatedAt, notifyArrive = local?.notifyArrive ?: true, notifyLeave = local?.notifyLeave ?: false,
+                deleted = message.deleted,
             ),
         )
         if (message.deleted) clearPresenceAt(context, message.placeId) else recheckMe(context)
@@ -130,6 +157,9 @@ object PlaceStore {
         dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_ME, next, fix.time))
         val time = fix.time / 1000 * 1000
         current?.let { SosController.queue(context, (if (silent) AWAY else LEAVE) + it, time) }
+        if (current != null && !silent) {
+            zones.firstOrNull { it.id == current }?.let { app.homing.items.ItemStore.onLeftPlace(context, it.id, it.name) }
+        }
         next?.let { SosController.queue(context, (if (silent) AT else ARRIVE) + it, time + if (current != null) 1000 else 0) }
         LocationService.kickLink()
     }
@@ -164,7 +194,10 @@ object PlaceStore {
     private suspend fun share(context: Context, place: PlaceEntity) {
         val dao = HomingDatabase.get(context).dao()
         if (dao.partner()?.status != PartnerEntity.STATUS_ACTIVE) return
-        val message = WireMessage.Place(0, place.id, place.name, place.latitude, place.longitude, place.radiusM, place.updatedAt, place.deleted)
+        val message = WireMessage.Place(
+            0, place.id, place.name, place.latitude, place.longitude, place.radiusM, place.updatedAt, place.deleted,
+            extraAreas = Circle.decode(place.extraAreas),
+        )
         dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = message.encode()))
         LocationService.kickLink()
     }

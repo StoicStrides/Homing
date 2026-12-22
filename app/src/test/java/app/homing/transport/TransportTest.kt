@@ -52,6 +52,13 @@ class WireMessageTest {
             WireMessage.Event(9, 1_766_000_100_000, "duress"),
             WireMessage.Place(10, "3f2b8c1e-home", "Home ♥", 51.5, -0.12, 120, 1_766_000_200_000, deleted = false),
             WireMessage.Place(11, "3f2b8c1e-home", "", 0.0, 0.0, 0, 1_766_000_300_000, deleted = true),
+            WireMessage.Place(
+                12, "work", "Work", 51.5, -0.12, 120, 1_766_000_400_000, deleted = false,
+                extraAreas = listOf(app.homing.places.Circle(51.501, -0.121, 60), app.homing.places.Circle(51.502, -0.119, 80)),
+            ),
+            WireMessage.Picture(13, "avatar", 1_766_000_500_000, ByteArray(30_000) { it.toByte() }),
+            WireMessage.Item(14, "keys", "House keys", "🔑", WireMessage.HOLDER_SENDER, "", Double.NaN, Double.NaN, true, false, 1_766_000_600_000, false),
+            WireMessage.Item(15, "bike", "Bike lock", "🚲", WireMessage.HOLDER_NONE, "home", 51.5, -0.12, false, true, 1_766_000_700_000, false),
             WireMessage.Ping,
             WireMessage.Pong,
         )

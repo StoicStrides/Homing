@@ -37,6 +37,14 @@ class DbPeerStore(
         app.homing.places.PlaceStore.onRemote(context, message)
     }
 
+    override suspend fun onPicture(message: WireMessage.Picture) {
+        app.homing.items.ItemStore.onRemotePicture(context, message)
+    }
+
+    override suspend fun onItem(message: WireMessage.Item) {
+        app.homing.items.ItemStore.onRemoteItem(context, message)
+    }
+
     override suspend fun onEvent(message: WireMessage.Event) {
         PartnerAlerts.onEvent(context, message.kind, message.time)
     }

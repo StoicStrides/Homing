@@ -61,6 +61,7 @@ import app.homing.data.HomingDatabase
 import app.homing.data.LocationPointEntity
 import app.homing.data.PlaceEntity
 import app.homing.data.PresenceEntity
+import app.homing.places.Circle
 import app.homing.places.Fix
 import app.homing.places.PlaceStore
 import app.homing.places.Timeline
@@ -85,23 +86,46 @@ sealed class PlacePanel {
     data object Places : PlacePanel()
     data object Timeline : PlacePanel()
     data class Edit(val draft: PlaceDraft, val returnTo: PlacePanel) : PlacePanel()
+    data class Combine(val placeId: String, val otherId: String?, val returnTo: PlacePanel) : PlacePanel()
+    data class Person(val owner: String) : PlacePanel()
+    data object Items : PlacePanel()
+    data class EditItem(val draft: ItemDraft) : PlacePanel()
 }
 
-/** A place being added or edited; shown live on the map. */
+/** A place being added or edited; shown live on the map. [selected] is the circle the slider changes. */
 data class PlaceDraft(
     val id: String?,
     val name: String,
-    val latitude: Double,
-    val longitude: Double,
-    val radiusM: Int = PlaceStore.DEFAULT_RADIUS_M,
+    val circles: List<Circle>,
+    val selected: Int = 0,
     val notifyArrive: Boolean = true,
     val notifyLeave: Boolean = false,
 ) {
-    fun preview() = PlaceEntity(id ?: "draft", name.ifBlank { "New place" }, latitude, longitude, radiusM, updatedAt = 0)
+    val selectedCircle get() = circles.getOrNull(selected)
+
+    fun preview() = PlaceStore.entity(id ?: "draft", name.ifBlank { "New place" }, circles, 0, notifyArrive, notifyLeave)
+
+    /** Adds a circle (if there's room) and selects it. */
+    fun addCircle(latitude: Double, longitude: Double) =
+        if (circles.size >= Circle.MAX_PER_PLACE) this
+        else copy(circles = circles + Circle(latitude, longitude, SECOND_RADIUS_M), selected = circles.size)
+
+    /** Selects the circle containing a tapped spot, if any. */
+    fun selectAt(latitude: Double, longitude: Double): PlaceDraft {
+        val hit = circles.withIndex()
+            .map { (i, c) -> i to app.homing.location.LocationPolicy.distanceM(latitude, longitude, c.latitude, c.longitude) - c.radiusM }
+            .filter { it.second <= 0 }
+            .minByOrNull { it.second }?.first
+        return if (hit != null) copy(selected = hit) else this
+    }
 
     companion object {
+        const val SECOND_RADIUS_M = 60
+
+        fun new(latitude: Double, longitude: Double) = PlaceDraft(null, "", listOf(Circle(latitude, longitude, PlaceStore.DEFAULT_RADIUS_M)))
+
         fun of(place: PlaceEntity) =
-            PlaceDraft(place.id, place.name, place.latitude, place.longitude, place.radiusM, place.notifyArrive, place.notifyLeave)
+            PlaceDraft(place.id, place.name, PlaceStore.circlesOf(place), 0, place.notifyArrive, place.notifyLeave)
     }
 }
 
@@ -207,6 +231,7 @@ fun PlaceEditorSheet(
     onSave: () -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
+    onCombine: (() -> Unit)? = null,
 ) {
     MapSheet(if (draft.id == null) "New place" else "Edit place", onCancel, Modifier.imePadding()) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
@@ -226,17 +251,37 @@ fun PlaceEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(16.dp))
-            Text("Size: ${draft.radiusM} m radius", style = MaterialTheme.typography.titleSmall)
+            val circle = draft.selectedCircle ?: draft.circles.first()
+            val many = draft.circles.size > 1
+            Text(
+                (if (many) "Circle ${draft.selected + 1} of ${draft.circles.size}: " else "Size: ") + "${circle.radiusM} m radius",
+                style = MaterialTheme.typography.titleSmall,
+            )
             Slider(
-                value = draft.radiusM.toFloat(),
-                onValueChange = { onChange(draft.copy(radiusM = ((it / 25).roundToInt() * 25))) },
+                value = circle.radiusM.toFloat(),
+                onValueChange = { v ->
+                    val radius = (v / 10).roundToInt() * 10
+                    onChange(draft.copy(circles = draft.circles.mapIndexed { i, c -> if (i == draft.selected) c.copy(radiusM = radius) else c }))
+                },
                 valueRange = PlaceStore.MIN_RADIUS_M.toFloat()..PlaceStore.MAX_RADIUS_M.toFloat(),
                 colors = SliderDefaults.colors(thumbColor = HomingColors.Pink, activeTrackColor = HomingColors.Pink),
             )
             Text(
-                "Make it big enough to cover the whole building and its entrance. GPS can be 20–50 m out indoors.",
+                if (draft.circles.size < Circle.MAX_PER_PLACE) {
+                    "Odd shape? Long-press the map to add another circle to this place" +
+                        (if (many) ", and tap a circle to resize it." else ".") +
+                        " Cover the whole building and its entrance: GPS can be 20–50 m out indoors."
+                } else {
+                    "This place has the most circles it can (${Circle.MAX_PER_PLACE}). Tap one to resize it."
+                },
                 style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
             )
+            if (many) {
+                QuietButton("Remove this circle", {
+                    val remaining = draft.circles.filterIndexed { i, _ -> i != draft.selected }
+                    onChange(draft.copy(circles = remaining, selected = 0))
+                }, color = HomingColors.Blush)
+            }
             Spacer(Modifier.height(12.dp))
             ToggleRow("Tell me when $partnerName arrives", draft.notifyArrive) { onChange(draft.copy(notifyArrive = it)) }
             ToggleRow("Tell me when $partnerName leaves", draft.notifyLeave) { onChange(draft.copy(notifyLeave = it)) }
@@ -246,6 +291,7 @@ fun PlaceEditorSheet(
                 QuietButton("Cancel", onCancel)
                 if (draft.id != null) QuietButton("Delete place", onDelete, color = HomingColors.Alert)
             }
+            if (onCombine != null) QuietButton("Combine with another place", onCombine, color = HomingColors.Blush)
         }
     }
 }
@@ -392,4 +438,65 @@ private fun length(minutes: Long): String = when {
     minutes < 1 -> "under a minute"
     minutes < 60 -> "$minutes min"
     else -> "${minutes / 60} h ${minutes % 60} min"
+}
+
+/**
+ * Combining two places into one: first pick the other place, then which name and alerts to keep.
+ * The circles of both are kept (up to 8 in all).
+ */
+@Composable
+fun CombineSheet(
+    place: PlaceEntity,
+    other: PlaceEntity?,
+    places: List<PlaceEntity>,
+    onPick: (PlaceEntity) -> Unit,
+    onCombine: (detailsFrom: PlaceEntity) -> Unit,
+    onCancel: () -> Unit,
+) {
+    MapSheet("Combine ${place.name}", onCancel, Modifier.fillMaxHeight(0.62f)) {
+        val mine = PlaceStore.circlesOf(place).size
+        if (other == null) {
+            Text(
+                "Pick the place to combine it with. Both places' circles become one place, so moving between them doesn't count as leaving.",
+                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+            )
+            Spacer(Modifier.height(12.dp))
+            val others = places.filter { it.id != place.id }
+            if (others.isEmpty()) Text("There are no other places yet.", style = MaterialTheme.typography.bodyMedium)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                itemsIndexed(others, key = { _, p -> p.id }) { index, candidate ->
+                    val total = mine + PlaceStore.circlesOf(candidate).size
+                    Appear(index) {
+                        PlaceRow(
+                            title = candidate.name,
+                            detail = if (total <= Circle.MAX_PER_PLACE) "$total circles together" else "Too many circles together ($total of ${Circle.MAX_PER_PLACE})",
+                            highlighted = false,
+                            onClick = { if (total <= Circle.MAX_PER_PLACE) onPick(candidate) },
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                "Which name and alerts should the combined place keep?",
+                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+            )
+            Spacer(Modifier.height(12.dp))
+            listOf(place, other).forEach { choice ->
+                PlaceRow(
+                    title = "Keep \"${choice.name}\"",
+                    detail = when {
+                        choice.notifyArrive && choice.notifyLeave -> "Alerts for arriving and leaving"
+                        choice.notifyArrive -> "Alert on arriving"
+                        choice.notifyLeave -> "Alert on leaving"
+                        else -> "No alerts"
+                    },
+                    highlighted = false,
+                    onClick = { onCombine(choice) },
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
 }

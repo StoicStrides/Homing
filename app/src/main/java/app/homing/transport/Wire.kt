@@ -40,6 +40,35 @@ sealed class WireMessage {
         val radiusM: Int,
         val updatedAt: Long,
         val deleted: Boolean,
+        /** More circles making up the place, after the first. */
+        val extraAreas: List<app.homing.places.Circle> = emptyList(),
+    ) : WireMessage()
+
+    /** A small picture: [key] is "avatar" (the sender's own) or "item:<id>". Empty [image] removes it. */
+    class Picture(val id: Long, val key: String, val updatedAt: Long, val image: ByteArray) : WireMessage() {
+        fun copy(id: Long) = Picture(id, key, updatedAt, image)
+        override fun equals(other: Any?) =
+            other is Picture && other.id == id && other.key == key && other.updatedAt == updatedAt && other.image.contentEquals(image)
+        override fun hashCode() = key.hashCode()
+    }
+
+    /**
+     * An item and who has it. [holder] is relative to the sender: [HOLDER_SENDER], [HOLDER_RECEIVER] or
+     * [HOLDER_NONE] (left at [leftPlaceId] or at [leftLatitude], [leftLongitude]).
+     */
+    data class Item(
+        val id: Long,
+        val itemId: String,
+        val name: String,
+        val emoji: String,
+        val holder: Int,
+        val leftPlaceId: String,
+        val leftLatitude: Double,
+        val leftLongitude: Double,
+        val remind: Boolean,
+        val hasPicture: Boolean,
+        val updatedAt: Long,
+        val deleted: Boolean,
     ) : WireMessage()
 
     data object Ping : WireMessage()
@@ -70,6 +99,18 @@ sealed class WireMessage {
                     out.writeByte(TYPE_PLACE); out.writeLong(id); out.writeUTF(placeId); out.writeUTF(name)
                     out.writeDouble(latitude); out.writeDouble(longitude); out.writeInt(radiusM)
                     out.writeLong(updatedAt); out.writeBoolean(deleted)
+                    out.writeShort(extraAreas.size)
+                    extraAreas.forEach { out.writeDouble(it.latitude); out.writeDouble(it.longitude); out.writeInt(it.radiusM) }
+                }
+                is Picture -> {
+                    require(image.size <= MAX_PICTURE_BYTES)
+                    out.writeByte(TYPE_PICTURE); out.writeLong(id); out.writeUTF(key); out.writeLong(updatedAt)
+                    out.writeInt(image.size); out.write(image)
+                }
+                is Item -> {
+                    out.writeByte(TYPE_ITEM); out.writeLong(id); out.writeUTF(itemId); out.writeUTF(name); out.writeUTF(emoji)
+                    out.writeByte(holder); out.writeUTF(leftPlaceId); out.writeDouble(leftLatitude); out.writeDouble(leftLongitude)
+                    out.writeBoolean(remind); out.writeBoolean(hasPicture); out.writeLong(updatedAt); out.writeBoolean(deleted)
                 }
                 Ping -> out.writeByte(TYPE_PING)
                 Pong -> out.writeByte(TYPE_PONG)
@@ -86,6 +127,12 @@ sealed class WireMessage {
         private const val TYPE_PING = 4
         private const val TYPE_PONG = 5
         private const val TYPE_PLACE = 6
+        private const val TYPE_PICTURE = 7
+        private const val TYPE_ITEM = 8
+        const val MAX_PICTURE_BYTES = 48_000
+        const val HOLDER_NONE = 0
+        const val HOLDER_SENDER = 1
+        const val HOLDER_RECEIVER = 2
         const val MAX_ACK_IDS = 1000
 
         fun decode(bytes: ByteArray): WireMessage {
@@ -101,10 +148,32 @@ sealed class WireMessage {
                 TYPE_EVENT -> Event(input.readLong(), input.readLong(), input.readUTF())
                 TYPE_PING -> Ping
                 TYPE_PONG -> Pong
+                TYPE_PICTURE -> {
+                    val id = input.readLong()
+                    val key = input.readUTF()
+                    val updatedAt = input.readLong()
+                    val size = input.readInt()
+                    require(size in 0..MAX_PICTURE_BYTES) { "Picture too large" }
+                    Picture(id, key, updatedAt, ByteArray(size).also { input.readFully(it) })
+                }
+                TYPE_ITEM -> Item(
+                    id = input.readLong(), itemId = input.readUTF(), name = input.readUTF(), emoji = input.readUTF(),
+                    holder = input.readUnsignedByte(), leftPlaceId = input.readUTF(),
+                    leftLatitude = input.readDouble(), leftLongitude = input.readDouble(),
+                    remind = input.readBoolean(), hasPicture = input.readBoolean(), updatedAt = input.readLong(), deleted = input.readBoolean(),
+                )
                 TYPE_PLACE -> Place(
                     id = input.readLong(), placeId = input.readUTF(), name = input.readUTF(),
                     latitude = input.readDouble(), longitude = input.readDouble(), radiusM = input.readInt(),
                     updatedAt = input.readLong(), deleted = input.readBoolean(),
+                    // Absent in messages from before places could have several circles.
+                    extraAreas = if (input.available() >= 2) {
+                        List(input.readUnsignedShort().coerceAtMost(app.homing.places.Circle.MAX_PER_PLACE)) {
+                            app.homing.places.Circle(input.readDouble(), input.readDouble(), input.readInt())
+                        }
+                    } else {
+                        emptyList()
+                    },
                 )
                 else -> Unknown(type)
             }
