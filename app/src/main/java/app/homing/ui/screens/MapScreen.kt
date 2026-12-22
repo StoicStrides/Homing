@@ -100,6 +100,7 @@ fun MapScreen(
     onEnableSharing: () -> Unit,
     onPauseChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
+    unlockedWithDuress: Boolean = false,
 ) {
     var recenter by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
@@ -116,11 +117,16 @@ fun MapScreen(
             }
         }
 
+        SafetyBanners(
+            partner, unlockedWithDuress,
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 76.dp),
+        )
+
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)) {
-            if (mapInfo != null) {
-                Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.CenterEnd) {
-                    RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
-                }
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                SosMapButton()
+                Spacer(Modifier.weight(1f))
+                if (mapInfo != null) RoundButton("Centre the map", { recenter++ }) { CrosshairIcon() }
             }
             val context = LocalContext.current
             when {

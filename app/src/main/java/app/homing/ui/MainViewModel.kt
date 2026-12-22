@@ -1,5 +1,6 @@
 package app.homing.ui
 
+import app.homing.safety.SosController
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -111,7 +112,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            val repository = withContext(Dispatchers.IO) { HomingRepository(HomingDatabase.get(getApplication()).dao()) }
+            val repository = withContext(Dispatchers.IO) { HomingRepository(
+                    HomingDatabase.get(getApplication()).dao(),
+                    onDuress = { SosController.run { SosController.start(getApplication(), silent = true, duress = true) } },
+                ) }
             repoState.value = repository
             _crashReport.value = withContext(Dispatchers.IO) { CrashLog.read(getApplication()) }
             _mapInfo.value = withContext(Dispatchers.IO) { MapFile.installed(getApplication<Application>().filesDir) }
@@ -152,9 +156,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Fingerprint or face unlock. It can never trigger duress; the duress PIN must be typed. */
+    /** True after a duress unlock: anything that would reveal the silent SOS stays hidden. */
+    val unlockedWithDuress: Boolean get() = repoState.value?.lastUnlockWasDuress == true
+
+    /** Checks the PIN for ending an SOS. See [HomingRepository.checkSosPin]. */
+    suspend fun checkSosPin(pin: String) = repo.checkSosPin(pin)
+
     fun unlockWithBiometric() {
         if (_screen.value != Screen.LOCKED) return
         _lock.value = LockUi()
+        repo.biometricUnlocked()
         viewModelScope.launch { enterHome() }
     }
 

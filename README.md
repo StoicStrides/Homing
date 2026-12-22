@@ -20,7 +20,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 - Fully offline UK map (MapLibre + a PMTiles file you copy onto the phone), dark and pink,
   with your position as a gliding, pulsing dot
 
-**Milestone 3, part 1: the phones talk to each other** (this branch)
+**Milestone 3, part 1: the phones talk to each other**
 - End-to-end encryption with the Noise KK protocol (X25519, ChaCha20-Poly1305, SHA-256),
   checked byte-for-byte against an independent implementation
 - Tor runs inside Homing; each phone has a private onion service only its partner knows
@@ -28,8 +28,22 @@ No accounts, no servers, no third parties: data travels only between your two ph
   so nothing recorded while out of signal is lost
 - Partner's position and status on the map, pause notices, and a loud alert if they use the duress PIN
 
-Coming next: direct connection and Bluetooth (3, part 2), SMS fallback and other safety
-features (4), places and timeline (5), Walk me home, lost phone and widget (6).
+**Milestone 4: safety** (this branch)
+- SOS: hold the red button (map, or the quick-settings tile, which works from the lock screen) for
+  2 seconds. Location then goes to your partner every 10 seconds, even if sharing is paused, and the
+  SOS screen shows when their phone received it. Ending it needs your PIN.
+- Duress PIN: starts a silent SOS that nothing on your phone shows. Entering the duress PIN to "end"
+  a visible SOS makes it look ended while it carries on silently and tells your partner.
+- Emergency texts: when the internet isn't getting through, SOS, duress and low-battery alerts go by
+  text (one at the start, then every 2 minutes during an SOS). Each text is end-to-end encrypted with
+  its own key from a one-way ratchet, and old or repeated texts are refused. Hidden texts go straight to
+  Homing and don't appear in messages apps; plain texts are a fallback. Settings has a test button.
+- Last-gasp: your last position goes to your partner at 5% battery and when the phone switches off.
+- Lost-contact alert: tells you when nothing has arrived from your partner's phone for 30 minutes
+  (adjustable or off; 5 minutes during their SOS). Their SOS alert sounds like an alarm until opened.
+
+Coming next: direct connection and Bluetooth (3, part 2), places and timeline (5), Walk me home,
+lost phone and widget (6).
 
 ## The offline map
 
@@ -78,6 +92,9 @@ The app has no connection to Anthropic or anyone else.
 - **Only your partner's phone.** Everything Homing sends goes to your partner's phone, end-to-end
   encrypted, through the Tor network. Neither phone learns the other's IP address, and Tor relays see
   only encrypted traffic they can't link to either of you.
+- **Emergency texts** go only to your partner's number, and only for safety events. Your mobile networks
+  carry them but can't read them; they see that a short text passed between your two numbers, and when.
+  Homing ignores every other text it's shown and never stores them.
 - **Checked on every build.** `./gradlew verifyPrivacy` fails if the app includes any library outside
   a reviewed allowlist (so no analytics, ads, Google Play Services or Firebase), and `PrivacyTest` fails
   if any code outside the transport package uses the network.
@@ -87,8 +104,7 @@ The app has no connection to Anthropic or anyone else.
 
 ## Security notes
 
-- The duress PIN unlocks the app normally and records a silent SOS for your partner
-  (delivered once transports are in place, milestone 3).
+- The duress PIN unlocks the app normally and starts a silent SOS for your partner.
 - The duress PIN is optional, and can be set up, changed or turned off in Settings (your main PIN is required).
 - Fingerprint or face unlock is optional and cannot trigger the duress PIN.
 - PINs are hashed with Argon2id. After 5 wrong attempts, waits start at 30 seconds and double each time, up to an hour.

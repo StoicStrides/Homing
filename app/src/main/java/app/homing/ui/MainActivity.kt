@@ -26,6 +26,7 @@ import app.homing.location.LocationService
 import app.homing.ui.screens.LockScreen
 import app.homing.ui.screens.MapScreen
 import app.homing.ui.screens.SettingsExtras
+import app.homing.ui.screens.SafetySettingsCard
 import app.homing.ui.screens.QrScanner
 import app.homing.ui.screens.SetupScreen
 import app.homing.ui.theme.HomingBackground
@@ -104,7 +105,7 @@ class MainActivity : FragmentActivity() {
                                     settingsExtras = run {
                                         val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
                                         val sharingStatus by LocationService.status.collectAsStateWithLifecycle()
-                                        SettingsExtras(diagnostics, sharingStatus, vm::loadDiagnostics)
+                                        SettingsExtras(diagnostics, sharingStatus, vm::loadDiagnostics) { SafetySettingsCard(partner) }
                                     },
                                     mapContent = { openSettings ->
                                         val currentPartner = partner ?: return@HomeScreen
@@ -137,6 +138,7 @@ class MainActivity : FragmentActivity() {
                                             onEnableSharing = vm::enableSharing,
                                             onPauseChange = vm::setSharingPaused,
                                             onOpenSettings = openSettings,
+                                            unlockedWithDuress = vm.unlockedWithDuress,
                                         )
                                     },
                                 )
