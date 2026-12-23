@@ -326,11 +326,10 @@ private fun ActiveView(state: SafetyStateEntity, name: String, onImSafe: () -> U
             StatusLine(
                 done = state.textsEnabled && SmsLink.canSend(context),
                 text = when {
-                    !state.textsEnabled -> "Emergency texts are off in Settings"
-                    !SmsLink.canSend(context) -> "Emergency texts aren't allowed. Turn them on in Settings"
-                    state.lastTextResult.isNotEmpty() -> "Texts: ${state.lastTextResult.replaceFirstChar { it.lowercase() }}" +
-                        " (${clock(state.lastTextAt)}). More are sent every 2 minutes while the internet isn't getting through."
-                    else -> "Texts are sent if the internet isn't getting through"
+                    !state.textsEnabled -> "Texts off (Settings)"
+                    !SmsLink.canSend(context) -> "Texts not allowed (Settings)"
+                    state.lastTextResult.isNotEmpty() -> "Text: ${state.lastTextResult.replaceFirstChar { it.lowercase() }} · ${clock(state.lastTextAt)}"
+                    else -> "Texts ready if offline"
                 },
             )
         }

@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.homing.ui.Buzz
 import app.homing.ui.sliderTick
@@ -234,6 +235,7 @@ fun MapSheet(
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 640.dp)
                 .graphicsLayer { translationY = if (y < 0f) -y else 0f }
                 .draggable(
                     orientation = Orientation.Vertical,
@@ -279,7 +281,7 @@ fun PlacesSheet(
 ) {
     MapSheet("Places", onClose, normalFraction = 0.62f) {
         Text(
-            "Long-press anywhere on the map to add a place. Places are shared with $partnerName; the alerts are just for you.",
+            "Long-press the map to add a place",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
         )
         Spacer(Modifier.height(12.dp))
@@ -382,12 +384,10 @@ fun PlaceEditorSheet(
                 colors = SliderDefaults.colors(thumbColor = HomingColors.Pink, activeTrackColor = HomingColors.Pink),
             )
             Text(
-                if (draft.circles.size < Circle.MAX_PER_PLACE) {
-                    "Odd shape? Long-press the map to add another circle to this place" +
-                        (if (many) ", and tap a circle to resize it." else ".") +
-                        " Cover the whole building and its entrance: GPS can be 20–50 m out indoors."
-                } else {
-                    "This place has the most circles it can (${Circle.MAX_PER_PLACE}). Tap one to resize it."
+                when {
+                    draft.circles.size >= Circle.MAX_PER_PLACE -> "Max ${Circle.MAX_PER_PLACE} circles · tap one to resize"
+                    many -> "Long-press to add a circle · tap one to resize"
+                    else -> "Long-press the map to add a circle"
                 },
                 style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
             )
@@ -644,7 +644,7 @@ fun CombineSheet(
         val mine = PlaceStore.circlesOf(place).size
         if (other == null) {
             Text(
-                "Pick the place to combine it with. Both places' circles become one place, so moving between them doesn't count as leaving.",
+                "Combine with:",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
             Spacer(Modifier.height(12.dp))

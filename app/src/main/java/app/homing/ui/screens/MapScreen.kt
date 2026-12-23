@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Animatable
@@ -263,7 +264,7 @@ fun MapScreen(
 
         SafetyBanners(
             partner, unlockedWithDuress,
-            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            Modifier.align(Alignment.TopCenter).widthIn(max = 640.dp).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
             placeName = ::placeName,
             onOpenWalk = { panel = PlacePanel.Walk },
         )
@@ -279,7 +280,7 @@ fun MapScreen(
             label = "bottom",
         ) { current ->
             when (current) {
-                PlacePanel.None -> Column(Modifier.navigationBarsPadding().padding(16.dp).graphicsLayer { alpha = controlsAlpha }) {
+                PlacePanel.None -> Column(Modifier.widthIn(max = 640.dp).navigationBarsPadding().padding(16.dp).graphicsLayer { alpha = controlsAlpha }) {
                     val needsSetup = sharing?.enabled != true ||
                         !(LocationService.hasLocationPermission(context) || LocationService.hasApproximatePermission(context))
                     when {
@@ -419,7 +420,7 @@ fun MapScreen(
                 }
                 PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName) { panel = PlacePanel.None } }
                 PlacePanel.Items -> ItemsSheet(
-                    items, pictures, partner.displayName, ::placeName,
+                    items, pictures, partner.displayName, places,
                     onEdit = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },
                     onAdd = { panel = PlacePanel.EditItem(ItemDraft(null)) },
                     onClose = { panel = PlacePanel.None },
@@ -657,19 +658,17 @@ private fun PersonSheet(
                     Modifier.fillMaxWidth(),
                 )
                 val line = when {
-                    requestedAt == 0L || now - requestedAt > LocationService.LIVE_MS ->
-                        "Asks ${partner.displayName}'s phone for a fresh reading now, then you both share every 10 seconds for 10 minutes."
+                    requestedAt == 0L || now - requestedAt > LocationService.LIVE_MS -> null
                     partnerPoint != null && partnerPoint.time >= requestedAt - 5_000 ->
-                        "Live: updated ${ago(partnerPoint.time, now)}. Sharing live until ${clockTime(live.coerceAtLeast(requestedAt + LocationService.LIVE_MS))}."
-                    link.state != LinkStatus.State.CONNECTED ->
-                        "Asked at ${clockTime(requestedAt)}. ${partner.displayName}'s phone isn't connected right now; it gets the request as soon as it reconnects."
-                    else -> "Asked at ${clockTime(requestedAt)}. Waiting for ${partner.displayName}'s phone…"
+                        "Live · ${ago(partnerPoint.time, now)} · until ${clockTime(live.coerceAtLeast(requestedAt + LocationService.LIVE_MS))}"
+                    link.state != LinkStatus.State.CONNECTED -> "Asked ${clockTime(requestedAt)} · ${partner.displayName} offline"
+                    else -> "Asked ${clockTime(requestedAt)} · waiting…"
                 }
-                Text(line, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 6.dp))
+                line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 6.dp)) }
             }
             if (isMe && live > now) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                    Text("Sharing live until ${clockTime(live)}", style = MaterialTheme.typography.bodyMedium, color = HomingColors.Blush, modifier = Modifier.weight(1f))
+                    Text("Live until ${clockTime(live)}", style = MaterialTheme.typography.bodyMedium, color = HomingColors.Blush, modifier = Modifier.weight(1f))
                     QuietButton("Stop", { LocationService.setLive(context, 0) })
                 }
             }
@@ -677,7 +676,7 @@ private fun PersonSheet(
                 val problems = remember(now) { Reliability.issues(context) }
                 if (problems.isNotEmpty()) {
                     Text(
-                        "${problems.first().title}: Homing may be stopped in the background. See Settings.",
+                        "${problems.first().title} · see Settings",
                         style = MaterialTheme.typography.bodySmall, color = HomingColors.Alert, modifier = Modifier.padding(top = 6.dp),
                     )
                 }
@@ -691,10 +690,10 @@ private fun PersonSheet(
                     enabled = manual !is LocationService.ManualUpdate.Locating,
                 )
                 val line = when (val m = manual) {
-                    is LocationService.ManualUpdate.Locating -> "Taking a fresh GPS reading. Usually a few seconds outdoors."
-                    is LocationService.ManualUpdate.Done -> "Sent to ${partner.displayName} at ${clockTime(m.at)} (within ${m.accuracyM.toInt()} m)."
+                    is LocationService.ManualUpdate.Locating -> null
+                    is LocationService.ManualUpdate.Done -> "Sent ${clockTime(m.at)} · ±${m.accuracyM.toInt()} m"
                     is LocationService.ManualUpdate.Failed -> m.reason
-                    LocationService.ManualUpdate.Paused -> "Sharing is paused. Resume it to send your location."
+                    LocationService.ManualUpdate.Paused -> "Sharing paused"
                     LocationService.ManualUpdate.Idle -> null
                 }
                 line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 6.dp)) }
@@ -775,15 +774,15 @@ private fun partnerDetail(
     val lastHeard = listOfNotNull(link.lastContact, point?.time).maxOrNull()
     val silentMin = lastHeard?.let { (now - it) / 60_000 }
     val lostContact = !connected && silentMin != null && silentMin >= LOST_CONTACT_MIN && !paused
-    val updated = point?.let { "Updated ${ago(it.time, now)} · ${it.batteryPercent}% battery" }
+    val updated = point?.let { "${ago(it.time, now).replaceFirstChar { c -> c.uppercase() }} · ${it.batteryPercent}%" }
     return when {
-        paused -> "${partner.displayName} paused sharing"
-        lostContact -> "No contact for ${duration(silentMin!!)}. Their phone may be off or out of signal."
-        connected -> (updated ?: "Connected") + " · connected privately"
-        torState == TorLink.State.STARTING -> "Connecting to the Tor network…"
-        torState == TorLink.State.FAILED -> "Couldn't reach the Tor network. Retrying every minute."
-        point == null -> "Waiting for ${partner.displayName}'s phone to connect"
-        else -> (updated ?: "") + " · reconnecting"
+        paused -> "Paused sharing"
+        lostContact -> "No contact for ${duration(silentMin!!)}"
+        connected -> updated ?: "Connected"
+        torState == TorLink.State.STARTING -> "Connecting…"
+        torState == TorLink.State.FAILED -> "Can't reach Tor · retrying"
+        point == null -> "Waiting for ${partner.displayName}'s phone"
+        else -> (updated?.let { "$it · " } ?: "") + "reconnecting"
     }
 }
 
@@ -803,10 +802,10 @@ private fun duration(mins: Long): String = when {
 private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatus): String {
     if (me == null) {
         return when {
-            !status.gpsEnabled -> "Location is turned off in your phone's settings."
-            !status.preciseLocation -> "Homing only has approximate location. Allow precise location in its app settings."
-            status.satellitesInView == 0 -> "Searching for GPS satellites. Being outdoors or by a window helps."
-            else -> "Searching for GPS: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked. Being outdoors helps."
+            !status.gpsEnabled -> "Location is off"
+            !status.preciseLocation -> "Approximate location only"
+            status.satellitesInView == 0 -> "Searching for GPS…"
+            else -> "GPS ${status.satellitesUsed}/${status.satellitesInView} satellites"
         }
     }
     val mins = ((now - me.time) / 60_000).coerceAtLeast(0)
@@ -821,7 +820,7 @@ private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatu
         MotionMode.LOW_BATTERY -> "battery saver"
     }
     val gps = if (!status.gpsEnabled) " · location off" else ""
-    return "Updated $ago · ${me.batteryPercent}% · $mode$gps"
+    return "${ago.replaceFirstChar { it.uppercase() }} · ${me.batteryPercent}% · $mode$gps"
 }
 
 @Composable

@@ -43,6 +43,22 @@ object ItemStore {
 
     fun itemKey(id: String) = "item:$id"
 
+    /**
+     * The marked place an item was left at: the place saved with it if that still exists, otherwise
+     * whichever place (any of its circles) contains the spot it was left. Saved places can go stale, for
+     * example when two places are combined.
+     */
+    fun placeOf(item: ItemEntity, places: List<app.homing.data.PlaceEntity>): app.homing.data.PlaceEntity? {
+        if (item.holder != ItemEntity.HOLDER_NONE) return null
+        places.firstOrNull { it.id == item.leftPlaceId && !it.deleted }?.let { return it }
+        val lat = item.leftLatitude ?: return null
+        val lon = item.leftLongitude ?: return null
+        return places.filter { !it.deleted }
+            .map { it to app.homing.places.PlaceStore.zoneOf(it).edgeDistance(lat, lon) }
+            .filter { (_, d) -> d <= 0 }
+            .minByOrNull { it.second }?.first
+    }
+
     fun itemsFlow(context: Context) = HomingDatabase.get(context).dao().itemsFlow()
 
     fun picturesFlow(context: Context) = HomingDatabase.get(context).dao().picturesFlow()
@@ -157,8 +173,9 @@ object ItemStore {
      * ("Got your keys?"), with buttons to answer from the notification.
      */
     suspend fun onLeftPlace(context: Context, placeId: String, placeName: String) {
-        val left = HomingDatabase.get(context).dao().items()
-            .filter { it.holder == ItemEntity.HOLDER_NONE && it.leftPlaceId == placeId && it.remind }
+        val dao = HomingDatabase.get(context).dao()
+        val places = dao.places()
+        val left = dao.items().filter { it.remind && placeOf(it, places)?.id == placeId }
         if (left.isEmpty()) return
         val names = left.map { it.name.lowercase() }
         val list = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()

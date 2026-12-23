@@ -103,6 +103,11 @@ object PlaceStore {
         require(circles.size <= Circle.MAX_PER_PLACE)
         delete(context, other.id)
         save(context, keep.id, detailsFrom.name, circles, detailsFrom.notifyArrive, detailsFrom.notifyLeave)
+        // Items left at the place that's gone now belong to the combined one.
+        val dao = HomingDatabase.get(context).dao()
+        dao.items().filter { it.leftPlaceId == other.id }.forEach {
+            app.homing.items.ItemStore.save(context, it.copy(leftPlaceId = keep.id))
+        }
     }
 
     /** Deletes a place on both phones. */

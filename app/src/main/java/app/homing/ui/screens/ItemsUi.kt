@@ -98,10 +98,10 @@ fun Avatar(picture: Bitmap?, fallback: String, size: Dp, background: Color = Hom
 }
 
 /** Where an item is, in words: "With you", "With Liv", "At Home", "Left somewhere". */
-fun holderText(item: ItemEntity, partnerName: String, placeName: (String?) -> String?) = when (item.holder) {
+fun holderText(item: ItemEntity, partnerName: String, places: List<app.homing.data.PlaceEntity>) = when (item.holder) {
     ItemEntity.HOLDER_ME -> "With you"
     ItemEntity.HOLDER_PARTNER -> "With $partnerName"
-    else -> placeName(item.leftPlaceId)?.let { "At $it" } ?: "Left somewhere"
+    else -> ItemStore.placeOf(item, places)?.let { "At ${it.name}" } ?: "Left somewhere"
 }
 
 /** A compact row of item chips for a person's card. */
@@ -130,17 +130,13 @@ fun ItemsSheet(
     items: List<ItemEntity>,
     pictures: Map<String, Bitmap>,
     partnerName: String,
-    placeName: (String?) -> String?,
+    places: List<app.homing.data.PlaceEntity>,
     onEdit: (ItemEntity) -> Unit,
     onAdd: () -> Unit,
     onClose: () -> Unit,
 ) {
     MapSheet("Items", onClose, normalFraction = 0.62f) {
-        Text(
-            "Keys, wallet, anything you swap between you. Both of you can see who has what; mark something as left and Homing asks \"Got it?\" when you leave without it.",
-            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-        )
-        Spacer(Modifier.height(10.dp))
+
         QuietButton("Add an item", onAdd, color = HomingColors.Blush)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             items(items, key = { it.id }) { item ->
@@ -153,7 +149,7 @@ fun ItemsSheet(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleMedium)
-                        Text(holderText(item, partnerName, placeName), style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
+                        Text(holderText(item, partnerName, places), style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
                     }
                 }
             }
@@ -246,10 +242,6 @@ fun ItemEditorSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Ask \"Got it?\" when leaving", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "If it's marked as left at a place and you leave that place, Homing asks, with buttons to answer from the notification.",
-                        style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
-                    )
                 }
                 Switch(
                     checked = draft.remind, onCheckedChange = buzzed({ onChange(draft.copy(remind = it)) }),

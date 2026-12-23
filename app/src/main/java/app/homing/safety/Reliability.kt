@@ -23,26 +23,24 @@ object Reliability {
     fun issues(context: Context): List<Issue> = buildList {
         val power = context.getSystemService(PowerManager::class.java)
         if (!power.isIgnoringBatteryOptimizations(context.packageName)) {
-            add(Issue("Battery optimisation is on", "Android may pause Homing when the screen is off. Allow Homing to run unrestricted.", Fix.BATTERY))
+            add(Issue("Battery optimisation is on", "Tap Allow", Fix.BATTERY))
         }
         if (context.getSystemService(ActivityManager::class.java).isBackgroundRestricted) {
-            add(Issue("Background use is restricted", "Open App info → Battery and choose Unrestricted.", Fix.APP_INFO))
+            add(Issue("Background use is restricted", "App info → Battery → Unrestricted", Fix.APP_INFO))
         }
         fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
         if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            add(Issue("Precise location is off", "Positions can be out by a kilometre or more. Turn on Use precise location in App info → Permissions → Location.", Fix.APP_INFO))
+            add(Issue("Precise location is off", "App info → Location → Use precise location", Fix.APP_INFO))
         }
         if (!granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
-            add(Issue("Location isn't allowed all the time", "In App info → Permissions → Location, choose Allow all the time.", Fix.APP_INFO))
+            add(Issue("Location isn't allowed all the time", "App info → Location → Allow all the time", Fix.APP_INFO))
         }
         if (!context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
-            add(Issue("Notifications are off", "You won't hear SOS or other alerts. Turn notifications on in App info.", Fix.APP_INFO))
+            add(Issue("Notifications are off", "Needed for SOS alerts", Fix.APP_INFO))
         }
     }
 
-    const val SAMSUNG_TIP = "On Samsung phones, also open Settings → Battery → Background usage limits: make sure Homing " +
-        "isn't under Sleeping apps or Deep sleeping apps, and add it to Never sleeping apps. Samsung can stop apps " +
-        "even when everything above looks fine."
+    const val SAMSUNG_TIP = "Samsung: Battery → Background usage limits → add Homing to Never sleeping apps"
 
     /** One line per problem, for the diagnostics text. */
     fun summary(context: Context): String {
