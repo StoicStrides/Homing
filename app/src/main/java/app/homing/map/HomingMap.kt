@@ -89,6 +89,8 @@ fun HomingMap(
     trails: List<List<Pair<Double, Double>>> = emptyList(),
     /** A small marker for a spot being looked at, such as a timeline stop. */
     pin: Pair<Double, Double>? = null,
+    /** The day's route while the timeline is open. */
+    route: DayRoute? = null,
     onLongPress: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onTap: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onPersonTap: (owner: String) -> Unit = {},
@@ -114,6 +116,7 @@ fun HomingMap(
     val itemLayer = remember { ItemLayer() }
     val trailLayer = remember { TrailLayer() }
     val pinLayer = remember { PinLayer() }
+    val routeLayer = remember { RouteLayer() }
     val marker = remember { MarkerAnimator(LocationPointEntity.OWNER_ME, PINK, dotRadius = 8f, badgeSizeDp = 30f) }
     val partnerMarker = remember { MarkerAnimator(LocationPointEntity.OWNER_PARTNER, BLUSH, dotRadius = 13f, badgeSizeDp = 34f) }
 
@@ -173,6 +176,7 @@ fun HomingMap(
             m.setStyle(Style.Builder().fromJson(styleJson(context, mapFile))) { loaded ->
                 placeLayers.attach(loaded)
                 trailLayer.attach(loaded)
+                routeLayer.attach(loaded)
                 itemLayer.attach(loaded)
                 pinLayer.attach(loaded)
                 marker.attach(loaded)
@@ -211,6 +215,10 @@ fun HomingMap(
         if (style != null) trailLayer.show(trails)
     }
 
+    LaunchedEffect(route, style) {
+        if (style != null) routeLayer.show(route)
+    }
+
     LaunchedEffect(pin, style) {
         if (style != null) pinLayer.show(pin)
     }
@@ -222,10 +230,22 @@ fun HomingMap(
     LaunchedEffect(focus) {
         val m = map ?: return@LaunchedEffect
         val f = focus ?: return@LaunchedEffect
-        m.animateCamera(
-            CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(f.latitude, f.longitude)).zoom(f.zoom).build()),
-            900,
-        )
+        if (f.spread() > 150) {
+            // Fit the whole set of points into the part of the map above the sheet.
+            val d = context.resources.displayMetrics.density
+            val h = mapView.height
+            val side = (40 * d).toInt()
+            val top = (72 * d).toInt()
+            var bottom = (h * f.bottomFraction + 24 * d).toInt()
+            if (h - top - bottom < 140 * d) bottom = (h * 0.25f).toInt()
+            val bounds = LatLngBounds.Builder().includes(f.bounds.map { LatLng(it.first, it.second) }).build()
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom), 900)
+        } else {
+            m.animateCamera(
+                CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(f.latitude, f.longitude)).zoom(f.zoom).build()),
+                900,
+            )
+        }
     }
 
     LaunchedEffect(recenterKey) {
@@ -238,7 +258,44 @@ fun HomingMap(
 }
 
 /** Asks the map to fly to a spot; a new [key] repeats it. */
-data class MapFocus(val latitude: Double, val longitude: Double, val zoom: Double = 16.0, val key: Long = System.nanoTime())
+data class MapFocus(
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double = 16.0,
+    val key: Long = System.nanoTime(),
+    /** Points to fit on screen together, kept clear of a sheet covering [bottomFraction] of the map. */
+    val bounds: List<Pair<Double, Double>> = emptyList(),
+    val bottomFraction: Float = 0f,
+) {
+    /** Distance across [bounds] in metres. */
+    fun spread(): Double {
+        if (bounds.size < 2) return 0.0
+        return app.homing.location.LocationPolicy.distanceM(
+            bounds.minOf { it.first }, bounds.minOf { it.second }, bounds.maxOf { it.first }, bounds.maxOf { it.second },
+        )
+    }
+
+    companion object {
+        /** Frames [points]; a tight cluster just centres on them. */
+        fun around(points: List<Pair<Double, Double>>, bottomFraction: Float): MapFocus? {
+            if (points.isEmpty()) return null
+            return MapFocus(points.sumOf { it.first } / points.size, points.sumOf { it.second } / points.size, bounds = points, bottomFraction = bottomFraction)
+        }
+    }
+}
+
+/**
+ * A day's route from the timeline: each journey as a line, the stops between them, and optionally one
+ * journey picked out. [key] names the person and day.
+ */
+data class DayRoute(
+    val key: String,
+    val journeys: List<List<Pair<Double, Double>>>,
+    val stops: List<Pair<Double, Double>>,
+    val selected: List<Pair<Double, Double>>? = null,
+) {
+    fun allPoints() = journeys.flatten() + stops
+}
 
 /**
  * Marked places: a soft pink shape with the name. A place made of several circles is drawn as one
@@ -435,6 +492,87 @@ private class TrailLayer {
             ),
         )
     }
+}
+
+/**
+ * The timeline's route: journeys as a pink line like a walk's, stops as small white dots. A picked journey
+ * is drawn bold with a white edge while the rest dims. A new day fades in; closing fades out.
+ */
+private class RouteLayer {
+    private var lines: GeoJsonSource? = null
+    private var stops: GeoJsonSource? = null
+    private var picked: GeoJsonSource? = null
+    private var base: LineLayer? = null
+    private var dots: CircleLayer? = null
+    private var edge: LineLayer? = null
+    private var bold: LineLayer? = null
+    private var shown: DayRoute? = null
+    private var baseNow = 0f
+    private var pickNow = 0f
+    private var animator: ValueAnimator? = null
+
+    fun attach(style: Style) {
+        lines = GeoJsonSource("route").also { style.addSource(it) }
+        stops = GeoJsonSource("route-stops").also { style.addSource(it) }
+        picked = GeoJsonSource("route-picked").also { style.addSource(it) }
+        fun line(id: String, source: String, colour: String, width: Float) = LineLayer(id, source).withProperties(
+            PropertyFactory.lineColor(colour),
+            PropertyFactory.lineOpacity(0f),
+            PropertyFactory.lineWidth(width),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+        ).also { style.addLayer(it) }
+        base = line("route-line", "route", PINK, 4f)
+        dots = CircleLayer("route-stops-dot", "route-stops").withProperties(
+            PropertyFactory.circleColor("#FFFFFF"),
+            PropertyFactory.circleRadius(3.5f),
+            PropertyFactory.circleStrokeColor(PINK),
+            PropertyFactory.circleStrokeWidth(1.5f),
+            PropertyFactory.circleOpacity(0f),
+            PropertyFactory.circleStrokeOpacity(0f),
+        ).also { style.addLayer(it) }
+        edge = line("route-picked-edge", "route-picked", "#FFFFFF", 8.5f)
+        bold = line("route-picked-line", "route-picked", PINK, 5.5f)
+    }
+
+    fun show(route: DayRoute?) {
+        val old = shown
+        shown = route
+        if (route != null && (old == null || old.journeys != route.journeys || old.stops != route.stops)) {
+            lines?.setGeoJson(lineFeatures(route.journeys))
+            stops?.setGeoJson(FeatureCollection.fromFeatures(route.stops.map { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) }))
+            baseNow = 0f
+        }
+        route?.selected?.let { if (it != old?.selected) { picked?.setGeoJson(lineFeatures(listOf(it))); pickNow = 0f } }
+        val baseTo = when {
+            route == null -> 0f
+            route.selected != null -> 0.35f
+            else -> 0.8f
+        }
+        val pickTo = if (route?.selected != null) 1f else 0f
+        val b0 = baseNow
+        val p0 = pickNow
+        animator?.cancel()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 500
+            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                baseNow = b0 + (baseTo - b0) * t
+                pickNow = p0 + (pickTo - p0) * t
+                val dot = (baseNow / 0.8f).coerceIn(0f, 1f)
+                base?.setProperties(PropertyFactory.lineOpacity(baseNow))
+                dots?.setProperties(PropertyFactory.circleOpacity(dot), PropertyFactory.circleStrokeOpacity(dot))
+                edge?.setProperties(PropertyFactory.lineOpacity(0.9f * pickNow))
+                bold?.setProperties(PropertyFactory.lineOpacity(pickNow), PropertyFactory.lineWidth(3.5f + 2f * pickNow))
+            }
+            start()
+        }
+    }
+
+    private fun lineFeatures(paths: List<List<Pair<Double, Double>>>) = FeatureCollection.fromFeatures(
+        paths.filter { it.size >= 2 }.map { path -> Feature.fromGeometry(LineString.fromLngLats(path.map { Point.fromLngLat(it.second, it.first) })) },
+    )
 }
 
 /** Items left somewhere: small badges, only once zoomed in to street level so the map stays clear. */
