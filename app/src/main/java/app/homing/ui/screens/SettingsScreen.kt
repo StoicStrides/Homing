@@ -109,11 +109,7 @@ fun SettingsScreen(
             Text("Duress PIN", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                if (security.duressEnabled) {
-                    "On. Entering it opens Homing normally and silently alerts your partner."
-                } else {
-                    "Off. A second PIN that opens Homing normally while silently alerting your partner."
-                },
+                if (security.duressEnabled) "On · opens normally, silently sends SOS" else "Off · a PIN that silently sends SOS",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
             Spacer(Modifier.height(8.dp))
@@ -129,11 +125,7 @@ fun SettingsScreen(
                     Text("Allow screenshots", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (security.screenshotsAllowed) {
-                            "On. Screenshots and screen recordings can capture what Homing shows, and it appears in your recent apps."
-                        } else {
-                            "Off. Homing's screens can't be captured or seen in your recent apps."
-                        },
+                        if (security.screenshotsAllowed) "Also shows in recent apps" else "Hidden from recent apps too",
                         style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                     )
                 }
@@ -153,9 +145,7 @@ fun SettingsScreen(
             Text("Privacy", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Homing never sends your data to any company or server, including the makers of the tools used to build it. " +
-                    "It talks only to your partner's phone, end-to-end encrypted, through the Tor network, so neither phone learns " +
-                    "the other's IP address and no one in between can read or link your messages.",
+                "Only ever sent to your partner's phone, end-to-end encrypted over Tor. No servers, no third parties.",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
         }
@@ -164,7 +154,7 @@ fun SettingsScreen(
             Text("Map data", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "© OpenStreetMap contributors, available under the Open Database Licence. Map tiles built with Protomaps.",
+                "© OpenStreetMap contributors (ODbL) · tiles by Protomaps",
                 style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
             )
         }
@@ -175,7 +165,7 @@ fun SettingsScreen(
                 Text("Paired with ${partner.displayName}", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Safety number. ${partner.displayName}'s phone should show exactly the same.",
+                    "Safety number · should match ${partner.displayName}'s",
                     style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -314,7 +304,7 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
         Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text(
-            "How location sharing has worked over the last 24 hours. Stays on this phone, and never includes where you were.",
+            "Last 24 h · no locations included",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
         )
         if (open) {

@@ -63,8 +63,7 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                 val home = places.firstOrNull { it.name.equals("home", ignoreCase = true) }
                 var destination by remember { mutableStateOf(home?.id ?: places.firstOrNull()?.id) }
                 Text(
-                    "$partnerName sees you every 20 seconds until you arrive. If you stop moving for 5 minutes on the way, " +
-                        "Homing asks if you're OK, and sends an SOS if you don't answer within 2 minutes.",
+                    "Every 20 s · checks on you after 5 min still",
                     style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -78,10 +77,6 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                     }
                     item { SelectChip("Not a marked place", destination == null) { destination = null } }
                 }
-                Text(
-                    if (destination != null) "It ends by itself when you get there." else "End it yourself when you're safe.",
-                    style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted, modifier = Modifier.padding(top = 8.dp),
-                )
                 Spacer(Modifier.height(16.dp))
                 GradientButton("Start", { scope.launch { SosController.run { WalkController.start(app, destination) } } }, Modifier.fillMaxWidth())
             } else if (enteringPin) {
@@ -102,10 +97,6 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                 Text(
                     (destination?.let { "Heading to $it" } ?: "On your way") + " · started ${time(state.walkStartedAt)}",
                     style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    "$partnerName sees you every 20 seconds.",
-                    style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                 )
                 if (state.walkCheckAskedAt != 0L) {
                     Spacer(Modifier.height(12.dp))

@@ -63,6 +63,16 @@ class MainActivity : FragmentActivity() {
                     val scan by vm.scan.collectAsStateWithLifecycle()
                     val crashReport by vm.crashReport.collectAsStateWithLifecycle()
 
+                    // The map and its cards turn with the phone (following its auto-rotate setting); the PIN
+                    // and setup screens stay upright, as the keypad doesn't fit sideways. Turning doesn't restart
+                    // the screen (see configChanges), so nothing you're doing is lost.
+                    LaunchedEffect(screen) {
+                        requestedOrientation = if (screen == Screen.HOME) {
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                        } else {
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        }
+                    }
                     AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { current ->
                         when (current) {
                             Screen.LOADING -> Unit

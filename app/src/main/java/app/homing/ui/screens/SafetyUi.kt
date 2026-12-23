@@ -122,20 +122,20 @@ fun SafetyBanners(
         AnimatedVisibility(state.partnerSosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             AlertBanner(
                 title = if (state.partnerSosDuress) "$name may need help" else "$name sent an SOS",
-                body = "Since ${time(state.partnerSosStartedAt)}. Their location updates every 10 seconds." +
-                    if (state.partnerSosDuress) " They used their duress PIN, so they may not be able to talk freely." else "",
+                body = "Since ${time(state.partnerSosStartedAt)} · every 10 s" +
+                    if (state.partnerSosDuress) "\nDuress PIN used: they may not be able to talk" else "",
             )
         }
         AnimatedVisibility(state.partnerWalkActive && !state.partnerSosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             WalkBanner(
                 "$name is ${WalkController.walking(placeName(state.partnerWalkDestinationId), state.partnerWalkDestinationId)}",
-                "Since ${time(state.partnerWalkStartedAt)}. Their location updates every 20 seconds.",
+                "Since ${time(state.partnerWalkStartedAt)} · every 20 s",
             )
         }
         AnimatedVisibility(state.walkActive && !state.sosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             WalkBanner(
                 if (state.walkCheckAskedAt != 0L) "Are you OK? Tap to answer" else WalkController.label(placeName(state.walkDestinationId), state.walkDestinationId) + " is on",
-                if (state.walkCheckAskedAt != 0L) "An SOS goes off soon unless you answer." else "$name sees you every 20 seconds. Tap to end it.",
+                if (state.walkCheckAskedAt != 0L) "SOS soon unless you answer" else "Every 20 s · tap to end",
                 onOpenWalk,
             )
         }
@@ -143,7 +143,7 @@ fun SafetyBanners(
         AnimatedVisibility(ownVisible, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             AlertBanner(
                 title = "Your SOS is active",
-                body = if (state.sosDeliveredAt > 0) "$name's phone received it. Tap to see more or end it." else "Sending to $name… Tap to see more or end it.",
+                body = if (state.sosDeliveredAt > 0) "Received by $name · tap to manage" else "Sending to $name… · tap to manage",
                 onClick = { SosActivity.open(context) },
             )
         }
@@ -151,7 +151,7 @@ fun SafetyBanners(
         AnimatedVisibility(silentShown, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             AlertBanner(
                 title = "Silent alert is on",
-                body = "Your duress PIN was used, so $name was told you may need help. Tap to end it.",
+                body = "Duress PIN used · tap to end",
                 onClick = { SosActivity.open(context, showSilent = true) },
             )
         }
@@ -229,11 +229,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
         Text("Safety", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))
 
-        Text("Lost-contact alert", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "Alerts you when nothing has arrived from $name's phone for this long (5 minutes during an SOS).",
-            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-        )
+        Text("Alert if no contact for", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h").forEach { (minutes, label) ->
@@ -248,9 +244,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
             Column(Modifier.weight(1f)) {
                 Text("Emergency texts", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "If the internet isn't working, SOS, duress and low-battery alerts go by text to $name's number" +
-                        (partner?.phoneNumber?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
-                        ". They're end-to-end encrypted: your mobile network only sees that a text was sent. Normal text charges apply.",
+                    "Alerts by text when offline" + (partner?.phoneNumber?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                     style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                 )
             }
@@ -272,8 +266,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
                 if (permissionsAsked) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "If Android says this is a restricted setting: open App info, tap ⋮ at the top right, choose " +
-                            "\"Allow restricted settings\", then tap Allow texts again.",
+                        "Blocked? App info → ⋮ → Allow restricted settings, then try again.",
                         style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
                     )
                     QuietButton("Open App info", {
@@ -288,11 +281,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
                     Column(Modifier.weight(1f)) {
                         Text("Hidden texts", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (state.hiddenTexts) {
-                                "Texts go straight to Homing and don't appear in either phone's messages app. If the test below doesn't arrive, turn this off."
-                            } else {
-                                "Texts appear in both messages apps as \"Homing:\" followed by random letters, and are saved there like any text."
-                            },
+                            if (state.hiddenTexts) "Not shown in messages apps" else "Shown as \"Homing:…\" in messages apps",
                             style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                         )
                     }
@@ -304,7 +293,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                QuietButton("Send a test text to $name", { scope.launch { SosController.sendTestText(app) } }, color = HomingColors.Blush)
+                QuietButton("Send a test text", { scope.launch { SosController.sendTestText(app) } }, color = HomingColors.Blush)
                 testLine(state, name)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted)
                 }
@@ -313,11 +302,8 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
 
         if (Build.VERSION.SDK_INT >= 33) {
             Spacer(Modifier.height(18.dp))
-            Text("SOS from quick settings", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Adds an SOS tile to the panel you swipe down from the top of the screen. It works from the lock screen; you still hold for 2 seconds.",
-                style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-            )
+            Text("SOS tile", style = MaterialTheme.typography.titleSmall)
+            Text("In quick settings, works from the lock screen", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
             QuietButton("Add the SOS tile", {
                 context.getSystemService(StatusBarManager::class.java).requestAddTileService(
                     ComponentName(context, SosTileService::class.java), "Homing SOS",
@@ -332,13 +318,13 @@ private fun testLine(state: SafetyStateEntity, name: String): String? {
     val parts = mutableListOf<String>()
     if (state.testTextSentAt > 0) {
         parts += if (state.testTextConfirmedAt > 0) {
-            "Test confirmed by $name's phone at ${time(state.testTextConfirmedAt)}."
+            "Test ✓ ${time(state.testTextConfirmedAt)}"
         } else {
-            "Test sent at ${time(state.testTextSentAt)}; waiting for $name's phone to confirm."
+            "Test sent ${time(state.testTextSentAt)} · waiting"
         }
     }
-    if (state.lastTextResult.isNotEmpty()) parts += "Last text: ${state.lastTextResult} (${time(state.lastTextAt)})."
-    return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    if (state.lastTextResult.isNotEmpty()) parts += "Last: ${state.lastTextResult} ${time(state.lastTextAt)}"
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
 @Composable
@@ -370,12 +356,12 @@ fun LostPhoneControls(partner: PartnerEntity) {
     if (LostPhone.isLost(partner)) {
         Spacer(Modifier.height(8.dp))
         Text(
-            "$name's phone is marked lost. Nothing is sent to it, and nothing from it is trusted." +
+            "$name's phone: marked lost" +
                 when {
-                    state.wipeConfirmedAt > 0 -> " It confirmed the erase at ${time(state.wipeConfirmedAt)}."
-                    state.wipeRequestedAt > 0 -> " Erasing Homing on it as soon as it connects or gets a text."
+                    state.wipeConfirmedAt > 0 -> " · erased ${time(state.wipeConfirmedAt)}"
+                    state.wipeRequestedAt > 0 -> " · erase pending"
                     else -> ""
-                } + " To share again, unpair and pair in person.",
+                } + "\nUnpair, then pair in person to share again",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.Alert,
         )
         return
@@ -387,11 +373,7 @@ fun LostPhoneControls(partner: PartnerEntity) {
             containerColor = HomingColors.SurfaceRaised,
             title = { Text("Is $name's phone lost or stolen?") },
             text = {
-                Text(
-                    "Homing will stop sending your location to it straight away and ignore anything from it. " +
-                        "You can also erase Homing on it: its keys, history, places and pictures are deleted the next time it " +
-                        "connects or receives a text, and it confirms here if it can. Do this with $name if you can.",
-                )
+                Text("Sharing with it stops now. Erasing also wipes Homing on it the next time it's online. This can't be undone.")
             },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
@@ -416,11 +398,7 @@ fun FeelCard() {
     var level by remember { mutableIntStateOf(Buzz.level) }
     HomingCard(modifier = Modifier.fillMaxWidth()) {
         Text("Vibration", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Small ticks as you tap, slide and scroll. Alerts like SOS vibrate whatever you choose here.",
-            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
-        )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(Buzz.OFF to "Off", Buzz.LIGHT to "Light", Buzz.FULL to "Full").forEach { (value, label) ->
                 Pill(label, selected = level == value) {
@@ -447,7 +425,7 @@ fun PhoneSettingsCard() {
         Text("Running in the background", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         if (issues.isEmpty()) {
-            Text("Android's settings all look right for Homing.", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+            Text("All good", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
         }
         issues.forEach { issue ->
             Spacer(Modifier.height(8.dp))

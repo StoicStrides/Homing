@@ -404,7 +404,7 @@ class LocationService : Service() {
             return
         }
         if (!gpsAvailable || !listening) {
-            _manual.value = ManualUpdate.Failed("GPS isn't available. Check Homing has precise location.")
+            _manual.value = ManualUpdate.Failed("GPS unavailable")
             return
         }
         manualUpdate = true
@@ -431,7 +431,7 @@ class LocationService : Service() {
         if (keepBest && best != null) accept(best, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(best))
         if (manualUpdate && best == null) {
             manualUpdate = false
-            _manual.value = ManualUpdate.Failed("No GPS signal in 30 seconds. Try near a window or outside.")
+            _manual.value = ManualUpdate.Failed("No GPS signal · try outside")
         }
     }
 
