@@ -431,6 +431,11 @@ fun TimelineSheet(
     onMarkPlace: (Double, Double) -> Unit,
     onClose: () -> Unit,
     initialOwner: String = LocationPointEntity.OWNER_PARTNER,
+    /** The day's route for the map, each time the day's entries are worked out. */
+    onRoute: (app.homing.map.DayRoute) -> Unit = {},
+    /** A journey tapped in the list. */
+    onJourney: (TimelineEntry.Journey) -> Unit = {},
+    picked: TimelineEntry.Journey? = null,
 ) {
     val context = LocalContext.current
     var owner by rememberSaveable(initialOwner) { mutableStateOf(initialOwner) }
@@ -454,6 +459,17 @@ fun TimelineSheet(
                 CorrectionStore.falseSpots(context, owner, zones),
             )
         }
+    }
+    val routeFor by rememberUpdatedState(onRoute)
+    LaunchedEffect(entries) {
+        val list = entries ?: return@LaunchedEffect
+        routeFor(
+            app.homing.map.DayRoute(
+                "$owner-$daysAgo",
+                list.filterIsInstance<TimelineEntry.Journey>().map { it.path },
+                list.filterIsInstance<TimelineEntry.Visit>().map { it.latitude to it.longitude },
+            ),
+        )
     }
     val app = context.applicationContext
     fun correct(list: List<TimelineEntry>, index: Int, place: PlaceEntity?) {
@@ -508,7 +524,7 @@ fun TimelineSheet(
                                     )
                                 }
                             }
-                            is TimelineEntry.Journey -> JourneyRow(entry)
+                            is TimelineEntry.Journey -> JourneyRow(entry, picked?.start == entry.start) { onJourney(entry) }
                         }
                     }
                 }
@@ -571,15 +587,23 @@ private fun FixChooser(places: List<PlaceEntity>, onPlace: (PlaceEntity) -> Unit
 }
 
 @Composable
-private fun JourneyRow(journey: TimelineEntry.Journey) {
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(2.dp).height(28.dp).background(HomingColors.Blush.copy(alpha = 0.35f)))
-        Spacer(Modifier.width(20.dp))
+private fun JourneyRow(journey: TimelineEntry.Journey, picked: Boolean, onPick: () -> Unit) {
+    val bar by androidx.compose.animation.animateColorAsState(
+        if (picked) HomingColors.Pink else HomingColors.Blush.copy(alpha = 0.35f), label = "journey",
+    )
+    val barWidth by androidx.compose.animation.core.animateDpAsState(if (picked) 4.dp else 2.dp, label = "journeyWidth")
+    Row(
+        Modifier.tactile(onClick = onPick).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(barWidth).height(28.dp).clip(RoundedCornerShape(50)).background(bar))
+        Spacer(Modifier.width(22.dp - barWidth))
         val km = journey.distanceM / 1000
         Text(
-            "Travelled ${if (km < 1) "${journey.distanceM.roundToInt()} m" else String.format(Locale.UK, "%.1f km", km)} · " +
-                length((journey.end - journey.start) / 60_000),
-            style = MaterialTheme.typography.bodySmall, color = HomingColors.TextMuted,
+            "${if (km < 1) "${journey.distanceM.roundToInt()} m" else String.format(Locale.UK, "%.1f km", km)} · " +
+                length((journey.end - journey.start) / 60_000) + " · ${clock(journey.start)}–${clock(journey.end)}",
+            style = MaterialTheme.typography.bodySmall, color = if (picked) HomingColors.Blush else HomingColors.TextMuted,
         )
     }
 }

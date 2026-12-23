@@ -47,6 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import app.homing.places.PlaceStore
 import app.homing.map.MapFocus
+import app.homing.map.DayRoute
+import app.homing.places.TimelineEntry
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -182,7 +184,18 @@ fun MapScreen(
     var focus by remember { mutableStateOf<MapFocus?>(null) }
     // A small pin for the timeline stop being looked at; gone once the timeline closes.
     var pin by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-    LaunchedEffect(panel) { if (panel != PlacePanel.Timeline) pin = null }
+    // The timeline's day drawn on the map, a journey picked from it, and the last day framed.
+    var route by remember { mutableStateOf<DayRoute?>(null) }
+    var picked by remember { mutableStateOf<TimelineEntry.Journey?>(null) }
+    var framedRoute by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(panel) {
+        if (panel != PlacePanel.Timeline) {
+            pin = null
+            route = null
+            picked = null
+        }
+        if (panel == PlacePanel.None) framedRoute = null
+    }
     var dragging by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     BackHandler(panel != PlacePanel.None) {
@@ -230,6 +243,7 @@ fun MapScreen(
                 items = mapItems,
                 trails = trails,
                 pin = pin,
+                route = route?.copy(selected = picked?.path),
                 onLongPress = { lat, lon ->
                     val current = panel
                     panel = when {
@@ -351,7 +365,23 @@ fun MapScreen(
                     onFocus = { lat, lon ->
                         focus = MapFocus(lat, lon)
                         pin = lat to lon
+                        picked = null
                     },
+                    onRoute = { r ->
+                        if (r.key != route?.key) picked = null
+                        route = r
+                        // Show the whole day once each time a person or day is chosen.
+                        if (r.key != framedRoute) {
+                            framedRoute = r.key
+                            MapFocus.around(r.allPoints(), TIMELINE_SHEET)?.let { focus = it }
+                        }
+                    },
+                    onJourney = { j ->
+                        picked = j
+                        pin = null
+                        MapFocus.around(j.path, TIMELINE_SHEET)?.let { focus = it }
+                    },
+                    picked = picked,
                     onMarkPlace = { lat, lon ->
                         focus = MapFocus(lat, lon)
                         panel = PlacePanel.Edit(PlaceDraft.new(lat, lon), returnTo = PlacePanel.Timeline)
@@ -787,6 +817,9 @@ private fun partnerDetail(
 }
 
 private const val LOST_CONTACT_MIN = 30L
+
+/** How much of the map the timeline sheet covers, so routes are framed above it. */
+private const val TIMELINE_SHEET = 0.62f
 
 private fun ago(time: Long, now: Long): String {
     val mins = ((now - time) / 60_000).coerceAtLeast(0)

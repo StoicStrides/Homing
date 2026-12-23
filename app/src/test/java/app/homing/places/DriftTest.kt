@@ -88,4 +88,28 @@ class DriftTest {
         assertEquals(DriftGuard.Verdict.IGNORE, guard.check(fix(510.0, 25 * min), true, 0, false))
         assertEquals(DriftGuard.Verdict.ACCEPT, guard.check(fix(505.0, 41 * min), true, 0, false))
     }
+
+    @Test
+    fun journeysCarryTheirRouteBetweenStops() {
+        // At home, a walk 1 km north with GPS, then at a spot there.
+        val walk = (1..9).map { north(it * 100.0, 60 * min + it * min, solid = true) }
+        val fixes = (0..12).map { north(0.0, it * 5 * min) } + walk + (0..6).map { north(1_000.0, 70 * min + it * 5 * min, solid = true) }
+        val entries = Timeline.build(fixes, listOf(home))
+        val journey = entries.filterIsInstance<TimelineEntry.Journey>().single()
+        val stops = entries.filterIsInstance<TimelineEntry.Visit>()
+        // The line starts and ends at the stops either side, with the walk in between.
+        assertEquals(stops[0].latitude to stops[0].longitude, journey.path.first())
+        assertEquals(stops[1].latitude to stops[1].longitude, journey.path.last())
+        assertTrue(journey.path.size >= walk.size)
+        assertTrue(journey.path.zipWithNext().all { (a, b) -> b.first >= a.first })
+    }
+
+    @Test
+    fun aFoldedFalseTripDrawsNoLine() {
+        // Rough readings 2 km away for 20 minutes in the middle of a day at home: no journey, so nothing drawn.
+        val fixes = (0..12).map { north(0.0, it * 5 * min) } +
+            (0..4).map { north(2_000.0, 61 * min + it * 5 * min) } +
+            (0..6).map { north(0.0, 90 * min + it * 5 * min) }
+        assertTrue(Timeline.build(fixes, listOf(home)).none { it is TimelineEntry.Journey })
+    }
 }

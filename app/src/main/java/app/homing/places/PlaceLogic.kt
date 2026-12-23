@@ -125,7 +125,13 @@ sealed class TimelineEntry {
         val corrected: Boolean = false,
     ) : TimelineEntry()
 
-    data class Journey(override val start: Long, override val end: Long, val distanceM: Double) : TimelineEntry()
+    data class Journey(
+        override val start: Long,
+        override val end: Long,
+        val distanceM: Double,
+        /** The way travelled as (latitude, longitude), from the stop before to the stop after. */
+        val path: List<Pair<Double, Double>> = emptyList(),
+    ) : TimelineEntry()
 }
 
 /**
@@ -216,17 +222,26 @@ object Timeline {
         }
 
         val entries = mutableListOf<TimelineEntry>()
-        fun journey(from: Int, to: Int) {
+        // A journey's path runs from the centre of the stop before to the centre of the stop after, so the
+        // drawn route joins up with the stops rather than the GPS wander inside them.
+        fun journey(from: Int, to: Int, startAt: Pair<Double, Double>?, endAt: Pair<Double, Double>?) {
             if (to <= from) return
             var distance = 0.0
             for (k in from + 1..to) {
                 distance += LocationPolicy.distanceM(points[k - 1].latitude, points[k - 1].longitude, points[k].latitude, points[k].longitude)
             }
-            if (distance >= 100) entries += TimelineEntry.Journey(points[from].time, points[to].time, distance)
+            if (distance < 100) return
+            val path = buildList {
+                add(startAt ?: (points[from].latitude to points[from].longitude))
+                for (k in from + 1 until to) add(points[k].latitude to points[k].longitude)
+                add(endAt ?: (points[to].latitude to points[to].longitude))
+            }
+            entries += TimelineEntry.Journey(points[from].time, points[to].time, distance, path)
         }
         var cursor = 0
+        var lastCentre: Pair<Double, Double>? = null
         for (stay in merged) {
-            journey(cursor, stay.from)
+            journey(cursor, stay.from, lastCentre, stay.lat to stay.lon)
             val zone = zoneAt(stay.lat, stay.lon)
             entries += TimelineEntry.Visit(
                 points[stay.from].time, points[stay.to].time, stay.lat, stay.lon, zone,
@@ -234,8 +249,9 @@ object Timeline {
                 corrected = (stay.from..stay.to).any { points[it].corrected && !points[it].learned },
             )
             cursor = stay.to
+            lastCentre = stay.lat to stay.lon
         }
-        journey(cursor, points.lastIndex)
+        journey(cursor, points.lastIndex, lastCentre, null)
         return entries
     }
 
