@@ -14,6 +14,7 @@ data class DiagnosticsSummary(
     val restartsByWatchdog: Int,
     val serviceStarts: Int,
     val rejectedJumps: Int,
+    val rejectedDrift: Int = 0,
 ) {
     fun asText(): String = buildString {
         appendLine("Homing diagnostics, last $periodHours h")
@@ -21,7 +22,8 @@ data class DiagnosticsSummary(
         appendLine("Typical accuracy: " + (medianAccuracyM?.let { "$it m" } ?: "no data"))
         appendLine("Longest gap: $longestGapMinutes min; gaps over 30 min: $gapsOver30Min")
         appendLine("Sharing started: $serviceStarts; restarted by watchdog: $restartsByWatchdog")
-        append("GPS glitches ignored: $rejectedJumps")
+        appendLine("GPS glitches ignored: $rejectedJumps")
+        append("Rough readings ignored while still or at known false spots: $rejectedDrift")
     }
 
     companion object {
@@ -53,6 +55,7 @@ data class DiagnosticsSummary(
                 restartsByWatchdog = recentEvents.count { it == EVENT_WATCHDOG_RESTART },
                 serviceStarts = recentEvents.count { it == EVENT_SERVICE_START },
                 rejectedJumps = recentEvents.count { it == EVENT_REJECTED_JUMP },
+                rejectedDrift = recentEvents.count { it == EVENT_REJECTED_DRIFT },
             )
         }
 
@@ -62,6 +65,7 @@ data class DiagnosticsSummary(
         const val EVENT_SERVICE_START = "service_start"
         const val EVENT_WATCHDOG_RESTART = "watchdog_restart"
         const val EVENT_REJECTED_JUMP = "rejected_jump"
+        const val EVENT_REJECTED_DRIFT = "rejected_drift"
         const val EVENT_PAUSED = "paused"
         const val EVENT_RESUMED = "resumed"
     }

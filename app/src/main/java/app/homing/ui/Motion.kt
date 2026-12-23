@@ -55,18 +55,18 @@ fun Modifier.tactile(enabled: Boolean = true, pressedScale: Float = 0.95f, onCli
             alpha = if (pressed && enabled) 0.92f else 1f
         }
         .clickable(interactionSource = interaction, indication = null, enabled = enabled) {
-            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            Buzz.tap()
             onClick()
         }
 }
 
 /** Haptic feedback from anywhere with a view: a light tick, or a firmer "done". */
 object Haptics {
-    fun tick(view: android.view.View) = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    @Suppress("UNUSED_PARAMETER")
+    fun tick(view: android.view.View) = Buzz.bigStep()
 
-    fun confirm(view: android.view.View) = view.performHapticFeedback(
-        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS,
-    )
+    @Suppress("UNUSED_PARAMETER")
+    fun confirm(view: android.view.View) = Buzz.done()
 }
 
 /**

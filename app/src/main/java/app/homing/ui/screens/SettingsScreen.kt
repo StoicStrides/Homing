@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.buzzed
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -97,7 +98,7 @@ fun SettingsScreen(
                     }
                     Switch(
                         checked = security.biometricEnabled,
-                        onCheckedChange = onBiometricChange,
+                        onCheckedChange = buzzed(onBiometricChange),
                         colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
                     )
                 }
@@ -138,7 +139,7 @@ fun SettingsScreen(
                 }
                 Switch(
                     checked = security.screenshotsAllowed,
-                    onCheckedChange = onScreenshotsChange,
+                    onCheckedChange = buzzed(onScreenshotsChange),
                     colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
                 )
             }

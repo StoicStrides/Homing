@@ -10,19 +10,28 @@ import app.homing.location.LocationService
 import app.homing.transport.WireMessage
 import java.util.UUID
 
-/** Timeline corrections: you correct only your own timeline, and both phones see the result. */
+/**
+ * Timeline corrections. Either of you can correct either timeline (you're often together), and both
+ * phones see the result. A correction for a stop at no marked place also teaches a false spot.
+ */
 object CorrectionStore {
-    /** Records that between [start] and [end] you were at [placeId] (null: those positions were wrong). */
-    suspend fun add(context: Context, start: Long, end: Long, placeId: String?) {
-        val c = CorrectionEntity(UUID.randomUUID().toString(), LocationPointEntity.OWNER_ME, start, end, placeId, System.currentTimeMillis())
+    /**
+     * Records that between [start] and [end], [owner] ("me" or "partner") was at [placeId] (null: those
+     * readings were wrong). [spot] is where the wrong stop appeared, to learn from.
+     */
+    suspend fun add(context: Context, owner: String, start: Long, end: Long, placeId: String?, spot: Pair<Double, Double>?) {
+        val c = CorrectionEntity(
+            UUID.randomUUID().toString(), owner, start, end, placeId, System.currentTimeMillis(),
+            spotLat = spot?.first, spotLon = spot?.second,
+        )
         HomingDatabase.get(context).dao().saveCorrection(c)
         share(context, c)
     }
 
-    /** Removes your corrections touching [start]..[end]. */
-    suspend fun undo(context: Context, start: Long, end: Long) {
+    /** Removes [owner]'s corrections touching [start]..[end]; what they taught is forgotten too. */
+    suspend fun undo(context: Context, owner: String, start: Long, end: Long) {
         val dao = HomingDatabase.get(context).dao()
-        dao.correctionsBetween(LocationPointEntity.OWNER_ME, start, end + 1).forEach {
+        dao.correctionsBetween(owner, start, end + 1).forEach {
             val gone = it.copy(deleted = true, updatedAt = System.currentTimeMillis())
             dao.saveCorrection(gone)
             share(context, gone)
@@ -35,7 +44,11 @@ object CorrectionStore {
         if (local != null && local.updatedAt >= m.updatedAt) return
         dao.saveCorrection(
             CorrectionEntity(
-                m.correctionId, LocationPointEntity.OWNER_PARTNER, m.start, m.end, m.placeId.ifEmpty { null }, m.updatedAt, m.deleted,
+                m.correctionId,
+                // The sender's own timeline is our partner's; a correction to ours comes the other way.
+                if (m.senderTimeline) LocationPointEntity.OWNER_PARTNER else LocationPointEntity.OWNER_ME,
+                m.start, m.end, m.placeId.ifEmpty { null }, m.updatedAt, m.deleted,
+                spotLat = m.spotLat.takeUnless { it.isNaN() }, spotLon = m.spotLon.takeUnless { it.isNaN() },
             ),
         )
     }
@@ -52,10 +65,25 @@ object CorrectionStore {
                 }
             }
 
+    /** The false spots learned for [owner] so far. */
+    suspend fun falseSpots(context: Context, owner: String, zones: List<Zone>): List<FalseSpot> =
+        Timeline.learnSpots(
+            HomingDatabase.get(context).dao().learnedCorrections(owner).mapNotNull { c ->
+                val lat = c.spotLat ?: return@mapNotNull null
+                val lon = c.spotLon ?: return@mapNotNull null
+                val zone = c.placeId?.let { id -> zones.firstOrNull { it.id == id } ?: return@mapNotNull null }
+                Triple(lat, lon, zone)
+            },
+        )
+
     private suspend fun share(context: Context, c: CorrectionEntity) {
         val dao = HomingDatabase.get(context).dao()
         if (dao.partner()?.status != PartnerEntity.STATUS_ACTIVE) return
-        val message = WireMessage.Correction(0, c.id, c.start, c.end, c.placeId.orEmpty(), c.updatedAt, c.deleted)
+        val message = WireMessage.Correction(
+            0, c.id, c.start, c.end, c.placeId.orEmpty(), c.updatedAt, c.deleted,
+            senderTimeline = c.owner == LocationPointEntity.OWNER_ME,
+            spotLat = c.spotLat ?: Double.NaN, spotLon = c.spotLon ?: Double.NaN,
+        )
         dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = message.encode()))
         LocationService.kickLink()
     }

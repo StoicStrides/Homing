@@ -175,6 +175,8 @@ fun MapScreen(
         }
     }
     var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
+    // Whose timeline opens: your partner's from the menu, or whoever's card it was opened from.
+    var timelineOwner by remember { mutableStateOf(LocationPointEntity.OWNER_PARTNER) }
     val liveUntil by LocationService.live.collectAsState()
     var focus by remember { mutableStateOf<MapFocus?>(null) }
     // A small pin for the timeline stop being looked at; gone once the timeline closes.
@@ -305,7 +307,10 @@ fun MapScreen(
                                         LocationService.updateNow(context)
                                         panel = PlacePanel.Person(LocationPointEntity.OWNER_ME)
                                     },
-                                    "Timeline" to { panel = PlacePanel.Timeline },
+                                    "Timeline" to {
+                                        timelineOwner = LocationPointEntity.OWNER_PARTNER
+                                        panel = PlacePanel.Timeline
+                                    },
                                     "Places" to { panel = PlacePanel.Places },
                                     "Items" to { panel = PlacePanel.Items },
                                     "Show us both" to { recenter++ },
@@ -326,6 +331,10 @@ fun MapScreen(
                     onItem = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },
                     onAllItems = { panel = PlacePanel.Items },
                     onShowOnMap = { point -> focus = MapFocus(point.latitude, point.longitude) },
+                    onTimeline = {
+                        timelineOwner = current.owner
+                        panel = PlacePanel.Timeline
+                    },
                     onClose = { panel = PlacePanel.None },
                 )
                 PlacePanel.Places -> PlacesSheet(
@@ -347,6 +356,7 @@ fun MapScreen(
                         panel = PlacePanel.Edit(PlaceDraft.new(lat, lon), returnTo = PlacePanel.Timeline)
                     },
                     onClose = { panel = PlacePanel.None },
+                    initialOwner = timelineOwner,
                 )
                 is PlacePanel.Edit -> {
                     val editing = (panel as? PlacePanel.Edit) ?: current
@@ -578,6 +588,7 @@ private fun PersonSheet(
     onItem: (ItemEntity) -> Unit,
     onAllItems: () -> Unit,
     onShowOnMap: (LocationPointEntity) -> Unit,
+    onTimeline: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -634,7 +645,10 @@ private fun PersonSheet(
                     QuietButton(if (status.paused) "Resume sharing" else "Pause sharing", { onPauseChange(!status.paused) }, color = HomingColors.Blush)
                 }
             }
-            point?.let { QuietButton("Show on map", { onShowOnMap(it) }, color = HomingColors.Blush) }
+            Row {
+                point?.let { QuietButton("Show on map", { onShowOnMap(it) }, color = HomingColors.Blush) }
+                QuietButton("Timeline", onTimeline, color = HomingColors.Blush)
+            }
             if (!isMe) {
                 val finding = live > now
                 GradientButton(

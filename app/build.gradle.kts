@@ -15,8 +15,8 @@ android {
         applicationId = "app.homing"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 12
+        versionName = "0.10.2"
         // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }

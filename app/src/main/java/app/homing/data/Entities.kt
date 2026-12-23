@@ -86,6 +86,13 @@ class LocationPointEntity(
         const val OWNER_PARTNER = "partner"
         const val SOURCE_GPS = "gps"
         const val SOURCE_PASSIVE = "passive"
+
+        /**
+         * A reading counts as solid when it came from satellites (Homing's own GPS, or another app's)
+         * and claims 30 m or better. Everything else (Wi-Fi and mobile-mast estimates, or poor GPS) is rough.
+         */
+        fun isSolid(source: String, accuracyM: Float) =
+            (source == SOURCE_GPS || source == "$SOURCE_PASSIVE:gps") && accuracyM <= 30f
         const val SOURCE_SEED = "seed"
     }
 }
@@ -264,4 +271,10 @@ data class CorrectionEntity(
     val placeId: String?,
     val updatedAt: Long,
     val deleted: Boolean = false,
+    /**
+     * Where the wrong stop appeared, when the correction was for a stop at no marked place. Homing learns
+     * these as false spots: rough readings landing there later are treated as being at [placeId].
+     */
+    val spotLat: Double? = null,
+    val spotLon: Double? = null,
 )

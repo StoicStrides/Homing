@@ -115,7 +115,7 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
                 }
             }
             .clickable(interactionSource = interaction, indication = null, enabled = enabled) {
-                view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                Buzz.tap()
                 onClick()
             }
             .height(56.dp)
@@ -158,7 +158,7 @@ fun PinPad(
     val shake = remember { Animatable(0f) }
     LaunchedEffect(shakeKey) {
         if (shakeKey == 0) return@LaunchedEffect
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        Buzz.twice()
         for (x in listOf(18f, -16f, 12f, -8f, 4f, 0f)) shake.animateTo(x, tween(45))
     }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -174,13 +174,13 @@ fun PinPad(
         val rows = listOf("123", "456", "789")
         rows.forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                row.forEach { d -> KeyButton(d.toString()) { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDigit(d) } }
+                row.forEach { d -> KeyButton(d.toString()) { Buzz.tap(); onDigit(d) } }
             }
             Spacer(Modifier.height(16.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) { extraKey?.invoke() }
-            KeyButton("0") { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDigit('0') }
+            KeyButton("0") { Buzz.tap(); onDigit('0') }
             Box(
                 Modifier.tactile(onClick = onDelete).size(76.dp).clip(CircleShape)
                     .semantics { contentDescription = "Delete" },

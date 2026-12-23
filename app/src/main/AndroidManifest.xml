@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Touch vibrations (ui/Buzz.kt). Granted automatically; without it every vibration is silently refused. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Internet access is used only by Tor, to reach the partner's phone (see the transport package). -->
     <uses-permission android:name="android.permission.INTERNET" />

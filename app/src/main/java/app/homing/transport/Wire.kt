@@ -80,6 +80,10 @@ sealed class WireMessage {
         val placeId: String,
         val updatedAt: Long,
         val deleted: Boolean,
+        /** Whose timeline: the sender's own, or (false) the receiver's. */
+        val senderTimeline: Boolean = true,
+        val spotLat: Double = Double.NaN,
+        val spotLon: Double = Double.NaN,
     ) : WireMessage()
 
     data object Ping : WireMessage()
@@ -126,6 +130,7 @@ sealed class WireMessage {
                 is Correction -> {
                     out.writeByte(TYPE_CORRECTION); out.writeLong(id); out.writeUTF(correctionId); out.writeLong(start); out.writeLong(end)
                     out.writeUTF(placeId); out.writeLong(updatedAt); out.writeBoolean(deleted)
+                    out.writeBoolean(senderTimeline); out.writeDouble(spotLat); out.writeDouble(spotLon)
                 }
                 Ping -> out.writeByte(TYPE_PING)
                 Pong -> out.writeByte(TYPE_PONG)
@@ -175,7 +180,10 @@ sealed class WireMessage {
                 TYPE_CORRECTION -> Correction(
                     id = input.readLong(), correctionId = input.readUTF(), start = input.readLong(), end = input.readLong(),
                     placeId = input.readUTF(), updatedAt = input.readLong(), deleted = input.readBoolean(),
-                )
+                ).let { c ->
+                    // Messages from before corrections could be made on the partner's timeline stop here.
+                    if (input.available() >= 17) c.copy(senderTimeline = input.readBoolean(), spotLat = input.readDouble(), spotLon = input.readDouble()) else c
+                }
                 TYPE_ITEM -> Item(
                     id = input.readLong(), itemId = input.readUTF(), name = input.readUTF(), emoji = input.readUTF(),
                     holder = input.readUnsignedByte(), leftPlaceId = input.readUTF(),

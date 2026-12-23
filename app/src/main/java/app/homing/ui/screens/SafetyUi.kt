@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import app.homing.ui.Buzz
+import app.homing.ui.buzzed
 import app.homing.ui.tactile
 import android.Manifest
 import android.app.StatusBarManager
@@ -219,6 +221,8 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
     }
     LaunchedEffect(state.testTextSentAt) { while (true) { delay(5_000); refresh++ } }
 
+    FeelCard()
+    Spacer(Modifier.height(16.dp))
     PhoneSettingsCard()
     Spacer(Modifier.height(16.dp))
     HomingCard(modifier = Modifier.fillMaxWidth()) {
@@ -253,7 +257,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
             Spacer(Modifier.width(12.dp))
             Switch(
                 checked = state.textsEnabled,
-                onCheckedChange = { on -> scope.launch { SafetyStore.update(app) { it.copy(textsEnabled = on) } } },
+                onCheckedChange = buzzed({ on -> scope.launch { SafetyStore.update(app) { it.copy(textsEnabled = on) } } }),
                 colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
             )
         }
@@ -295,7 +299,7 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
                     Spacer(Modifier.width(12.dp))
                     Switch(
                         checked = state.hiddenTexts,
-                        onCheckedChange = { on -> scope.launch { SafetyStore.update(app) { it.copy(hiddenTexts = on) } } },
+                        onCheckedChange = buzzed({ on -> scope.launch { SafetyStore.update(app) { it.copy(hiddenTexts = on) } } }),
                         colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
                     )
                 }
@@ -403,6 +407,29 @@ fun LostPhoneControls(partner: PartnerEntity) {
                 }
             },
         )
+    }
+}
+
+/** Touch vibrations: Off, Light or Full. Choosing one plays a sample. */
+@Composable
+fun FeelCard() {
+    var level by remember { mutableIntStateOf(Buzz.level) }
+    HomingCard(modifier = Modifier.fillMaxWidth()) {
+        Text("Vibration", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Small ticks as you tap, slide and scroll. Alerts like SOS vibrate whatever you choose here.",
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Buzz.OFF to "Off", Buzz.LIGHT to "Light", Buzz.FULL to "Full").forEach { (value, label) ->
+                Pill(label, selected = level == value) {
+                    level = value
+                    Buzz.level = value
+                    Buzz.twice()
+                }
+            }
+        }
     }
 }
 

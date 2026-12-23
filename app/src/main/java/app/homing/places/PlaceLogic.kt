@@ -32,8 +32,28 @@ data class Zone(val id: String, val name: String, val circles: List<Circle>) {
         circles.minOf { LocationPolicy.distanceM(latitude, longitude, it.latitude, it.longitude) - it.radiusM }
 }
 
-/** One recorded position. [corrected]: moved by a timeline correction. */
-data class Fix(val time: Long, val latitude: Double, val longitude: Double, val accuracyM: Float, val corrected: Boolean = false)
+/**
+ * One recorded position. [corrected]: moved by a timeline correction. [solid]: from satellites with good
+ * accuracy, rather than a rough Wi-Fi or mobile-mast estimate (see LocationPointEntity.isSolid).
+ */
+data class Fix(
+    val time: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyM: Float,
+    val corrected: Boolean = false,
+    val solid: Boolean = accuracyM <= 30f,
+    /** Moved by a learned false spot rather than a correction you made for this stretch. */
+    val learned: Boolean = false,
+)
+
+/**
+ * A spot where rough readings have been wrong before, learned from "Didn't happen" and other
+ * corrections. Rough readings landing within [radiusM] are taken to mean [zone] (or ignored if null).
+ */
+data class FalseSpot(val latitude: Double, val longitude: Double, val radiusM: Double, val zone: Zone?, val times: Int) {
+    fun contains(fix: Fix) = LocationPolicy.distanceM(fix.latitude, fix.longitude, latitude, longitude) <= radiusM
+}
 
 /**
  * A fix to the timeline made by the person whose timeline it is: between [start] and [end] they were
@@ -120,8 +140,22 @@ object Timeline {
     /** Journeys shorter than this between two visits at the same spot are folded into one visit. */
     const val MERGE_GAP_MS = 10 * 60_000L
 
-    fun build(fixes: List<Fix>, zones: List<Zone>, corrections: List<Correction> = emptyList()): List<TimelineEntry> {
-        val points = applyCorrections(fixes, corrections).filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time }
+    /** Two visits to the same place this close together are one visit (GPS wandered off and back). */
+    const val SAME_PLACE_GAP_MS = 15 * 60_000L
+
+    /** Up to this long away from a place counts as drift if no solid reading shows the trip. */
+    const val ROUGH_EXCURSION_MS = 2 * 60 * 60_000L
+
+    fun build(
+        fixes: List<Fix>,
+        zones: List<Zone>,
+        corrections: List<Correction> = emptyList(),
+        falseSpots: List<FalseSpot> = emptyList(),
+    ): List<TimelineEntry> {
+        val points = removeSpikes(
+            applyFalseSpots(applyCorrections(fixes, corrections), falseSpots)
+                .filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time },
+        )
         if (points.isEmpty()) return emptyList()
 
         // Find the stays: runs of points that keep within STAY_RADIUS_M of their running centre.
@@ -151,20 +185,34 @@ object Timeline {
             .filter { (_, d) -> d <= 25 }
             .minByOrNull { it.second }?.first
 
-        // Fold together stays at the same spot separated only by a brief wander, and stays at the same
-        // place where everything in between was corrected to that place.
+        // Fold together stays at the same spot separated only by a brief wander; stays at the same place
+        // a few minutes apart; and stays at the same place where nothing solid in between shows a real
+        // trip (only rough readings, or corrected ones), even with a false stop somewhere else in the middle.
         val merged = mutableListOf<Stay>()
         for (stay in stays) {
             val last = merged.lastOrNull()
+            val zone = zoneAt(stay.lat, stay.lon)
             val brief = last != null &&
                 points[stay.from].time - points[last.to].time <= MERGE_GAP_MS &&
                 LocationPolicy.distanceM(last.lat, last.lon, stay.lat, stay.lon) <= STAY_RADIUS_M
-            val correctedBetween = last != null && run {
-                val zone = zoneAt(stay.lat, stay.lon)
-                zone != null && zone == zoneAt(last.lat, last.lon) &&
-                    (last.to + 1 until stay.from).all { points[it].corrected }
+            if (brief) {
+                merged[merged.lastIndex] = last!!.copy(to = stay.to)
+                continue
             }
-            if (brief || correctedBetween) merged[merged.lastIndex] = last!!.copy(to = stay.to) else merged += stay
+            val back = if (zone == null) -1 else merged.indexOfLast { zoneAt(it.lat, it.lon) == zone }
+            if (back >= 0) {
+                val earlier = merged[back]
+                val gap = points[stay.from].time - points[earlier.to].time
+                val between = (earlier.to + 1 until stay.from).map { points[it] }
+                val sameAgainSoon = back == merged.lastIndex && gap <= SAME_PLACE_GAP_MS
+                val nothingSolid = gap <= ROUGH_EXCURSION_MS && between.none { it.solid && !it.corrected }
+                if (sameAgainSoon || nothingSolid) {
+                    while (merged.lastIndex > back) merged.removeAt(merged.lastIndex)
+                    merged[back] = earlier.copy(to = stay.to)
+                    continue
+                }
+            }
+            merged += stay
         }
 
         val entries = mutableListOf<TimelineEntry>()
@@ -183,7 +231,7 @@ object Timeline {
             entries += TimelineEntry.Visit(
                 points[stay.from].time, points[stay.to].time, stay.lat, stay.lon, zone,
                 ongoing = stay.to == points.lastIndex,
-                corrected = (stay.from..stay.to).any { points[it].corrected },
+                corrected = (stay.from..stay.to).any { points[it].corrected && !points[it].learned },
             )
             cursor = stay.to
         }
@@ -230,4 +278,70 @@ object Timeline {
         val after = entries.subList(index + 1, entries.size).firstOrNull { it is TimelineEntry.Visit } as TimelineEntry.Visit?
         return before?.zone?.takeIf { it.id == after?.zone?.id }
     }
+
+    /** Rough readings at learned false spots: moved to the place they really meant, or left out. */
+    fun applyFalseSpots(fixes: List<Fix>, spots: List<FalseSpot>): List<Fix> {
+        if (spots.isEmpty()) return fixes
+        return fixes.mapNotNull { fix ->
+            if (fix.solid || fix.corrected) return@mapNotNull fix
+            val spot = spots.firstOrNull { it.contains(fix) } ?: return@mapNotNull fix
+            val zone = spot.zone ?: return@mapNotNull null
+            val circle = zone.circles.minBy { LocationPolicy.distanceM(fix.latitude, fix.longitude, it.latitude, it.longitude) }
+            fix.copy(latitude = circle.latitude, longitude = circle.longitude, accuracyM = 15f, corrected = true, learned = true)
+        }
+    }
+
+    /**
+     * Drops rough readings that jump away and straight back: one or two readings far from the readings
+     * either side of them, when those agree with each other. A real trip doesn't look like that.
+     */
+    fun removeSpikes(points: List<Fix>): List<Fix> {
+        val out = points.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (width in 1..2) {
+                var i = 1
+                while (i + width < out.size) {
+                    val before = out[i - 1]
+                    val after = out[i + width]
+                    val middle = out.subList(i, i + width)
+                    fun d(a: Fix, b: Fix) = LocationPolicy.distanceM(a.latitude, a.longitude, b.latitude, b.longitude)
+                    val anchorsAgree = d(before, after) <= SPIKE_AGREE_M
+                    val spike = middle.all { !it.solid && !it.corrected && d(it, before) > SPIKE_AWAY_M && d(it, after) > SPIKE_AWAY_M }
+                    if (anchorsAgree && spike) {
+                        repeat(width) { out.removeAt(i) }
+                        changed = true
+                    } else {
+                        i++
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private const val SPIKE_AGREE_M = 100.0
+    private const val SPIKE_AWAY_M = 150.0
+
+    /**
+     * Turns corrections that carry a spot into false spots, grouping ones within 100 m of each other.
+     * Each entry is (latitude, longitude, the place it really meant or null if the readings were simply wrong).
+     */
+    fun learnSpots(learned: List<Triple<Double, Double, Zone?>>): List<FalseSpot> {
+        val spots = mutableListOf<FalseSpot>()
+        for ((lat, lon, zone) in learned) {
+            val near = spots.indexOfFirst { it.zone?.id == zone?.id && LocationPolicy.distanceM(it.latitude, it.longitude, lat, lon) <= 100 }
+            if (near >= 0) {
+                val s = spots[near]
+                val n = s.times + 1
+                spots[near] = s.copy(latitude = s.latitude + (lat - s.latitude) / n, longitude = s.longitude + (lon - s.longitude) / n, times = n)
+            } else {
+                spots += FalseSpot(lat, lon, FALSE_SPOT_RADIUS_M, zone, 1)
+            }
+        }
+        return spots
+    }
+
+    const val FALSE_SPOT_RADIUS_M = 120.0
 }
