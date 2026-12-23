@@ -117,6 +117,16 @@ class LocationService : Service() {
     private val liveMode get() = liveUntil > System.currentTimeMillis()
     private val liveEnd = Runnable { setLive(0) }
 
+    /** Until when the partner's map is open, and this phone's own ([app.homing.safety.Watch]). */
+    @Volatile private var watchedUntil = 0L
+    @Volatile private var viewingUntil = 0L
+    private val watchMode get() = maxOf(watchedUntil, viewingUntil) > System.currentTimeMillis()
+    private var watchWas = false
+    private val watchEnd = Runnable { onWatchChanged() }
+
+    /** Moving while someone's looking: positions every few seconds so the markers glide. */
+    private val fastMoving get() = watchMode && policy.mode == MotionMode.MOVING
+
     /** "Update now" was pressed: the next stored fix goes straight out, and the result is reported. */
     @Volatile private var manualUpdate = false
     private var lastHeardSaved = 0L
@@ -322,7 +332,7 @@ class LocationService : Service() {
 
     /** Faster reconnecting while every update matters. */
     private fun updateUrgency() {
-        peerLink?.urgent = sosMode || walkMode || liveMode
+        peerLink?.urgent = sosMode || walkMode || liveMode || watchMode
     }
 
     /** Shares every 10 seconds until [until] (0 stops it now). */
@@ -336,7 +346,25 @@ class LocationService : Service() {
         if (_status.value.running) applyPaused(_status.value.paused)
     }
 
+    private fun setWatch(partner: Boolean, until: Long) {
+        if (partner) watchedUntil = until else viewingUntil = until
+        handler.removeCallbacks(watchEnd)
+        val remaining = maxOf(watchedUntil, viewingUntil) - System.currentTimeMillis()
+        if (remaining > 0) handler.postDelayed(watchEnd, remaining + 100)
+        onWatchChanged()
+    }
+
+    private fun onWatchChanged() {
+        val now = watchMode
+        if (now == watchWas) return
+        watchWas = now
+        updateUrgency()
+        // Only moving changes the pace; standing still stays at the still pace either way.
+        if (_status.value.running && policy.mode == MotionMode.MOVING) applyPaused(_status.value.paused)
+    }
+
     private fun currentInterval() = when {
+        fastMoving -> WATCH_GPS_MS
         sosMode || liveMode -> SOS_INTERVAL_MS
         walkMode -> WalkController.INTERVAL_MS
         else -> policy.intervalMs()
@@ -383,6 +411,14 @@ class LocationService : Service() {
      */
     private fun onGpsFix(location: Location) {
         val fix = toFix(location)
+        if (fastMoving) {
+            // GPS reads every 2 seconds; one goes out every 4 (travelling) or 8 (walking).
+            val last = lastStoredTime
+            if (last == null || fix.time - last >= app.homing.safety.Watch.gapMs(fix.speedMps) - 500) {
+                accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix))
+            }
+            return
+        }
         if (sosMode || walkMode || liveMode) {
             // During an SOS, a walk or live sharing every reading goes straight out; there's no time to wait for a better one.
             accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix))
@@ -547,7 +583,7 @@ class LocationService : Service() {
         )
         torLink = tor
         peerLink = peer
-        peer.urgent = sosMode || walkMode || liveMode
+        peer.urgent = sosMode || walkMode || liveMode || watchMode
         _addresses.value = OnionKeys(seed).address.take(6) to partner.onionAddress.take(6)
         linkJob = scope.launch {
             launch { tor.state.collect { _torState.value = it } }
@@ -679,6 +715,12 @@ class LocationService : Service() {
             service.handler.post { service.setLive(until) }
         }
 
+        /** A map is open until [until] (0: closed): the partner's when [partner], else this phone's own. */
+        fun setWatched(context: Context, partner: Boolean, until: Long) {
+            val service = instance ?: return
+            service.handler.post { service.setWatch(partner, until) }
+        }
+
         /** Asks for a fresh reading now, from anywhere in the app (including the partner's request). */
         fun requestUpdateNow() {
             val service = instance ?: return
@@ -703,6 +745,7 @@ class LocationService : Service() {
         const val GOOD_ACCURACY_M = 15f
         const val REFINE_WINDOW_MS = 30_000L
         const val SOS_INTERVAL_MS = 10_000L
+        const val WATCH_GPS_MS = 2_000L
 
         private val _status = MutableStateFlow(SharingStatus())
         val status: StateFlow<SharingStatus> = _status.asStateFlow()

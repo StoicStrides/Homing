@@ -91,6 +91,9 @@ fun HomingMap(
     pin: Pair<Double, Double>? = null,
     /** The day's route while the timeline is open. */
     route: DayRoute? = null,
+    /** How each marker moves between readings, while they're coming every few seconds. */
+    myGlide: app.homing.places.Glide? = null,
+    partnerGlide: app.homing.places.Glide? = null,
     onLongPress: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onTap: (latitude: Double, longitude: Double) -> Unit = { _, _ -> },
     onPersonTap: (owner: String) -> Unit = {},
@@ -189,12 +192,14 @@ fun HomingMap(
 
     // Move the people when new fixes arrive, and frame them the first time.
     var centred by remember { mutableStateOf(false) }
-    LaunchedEffect(me, partner, style) {
+    LaunchedEffect(me, partner, myGlide, partnerGlide, style) {
         val m = map ?: return@LaunchedEffect
         if (style == null) return@LaunchedEffect
         val now = System.currentTimeMillis()
-        me?.let { marker.moveTo(it.latitude, it.longitude, it.accuracyM, now - it.time > STALE_AFTER_MS) }
-        partner?.let { partnerMarker.moveTo(it.latitude, it.longitude, it.accuracyM, now - it.time > STALE_AFTER_MS) }
+        me?.let { marker.moveTo(it.latitude, it.longitude, it.accuracyM, now - it.time > STALE_AFTER_MS, myGlide?.takeIf { g -> g.fixTime == it.time }) }
+        partner?.let {
+            partnerMarker.moveTo(it.latitude, it.longitude, it.accuracyM, now - it.time > STALE_AFTER_MS, partnerGlide?.takeIf { g -> g.fixTime == it.time })
+        }
         if (!centred && (me != null || partner != null)) {
             centred = true
             frame(m, me, partner, info, 1200)
@@ -541,7 +546,8 @@ private class RouteLayer {
         if (route != null && (old == null || old.journeys != route.journeys || old.stops != route.stops)) {
             lines?.setGeoJson(lineFeatures(route.journeys))
             stops?.setGeoJson(FeatureCollection.fromFeatures(route.stops.map { Feature.fromGeometry(Point.fromLngLat(it.second, it.first)) }))
-            baseNow = 0f
+            // A new day fades in; the same day redrawn (fitted to roads, or corrected) just updates.
+            if (old == null || old.key != route.key) baseNow = 0f
         }
         route?.selected?.let { if (it != old?.selected) { picked?.setGeoJson(lineFeatures(listOf(it))); pickNow = 0f } }
         val baseTo = when {
@@ -635,6 +641,7 @@ private class MarkerAnimator(private val id: String, private val colour: String,
     private var target: Pair<Double, Double>? = null
     private var current: Pair<Double, Double>? = null
     private var glide: ValueAnimator? = null
+    private var plan: app.homing.places.Glide? = null
     private var stale = false
     private var ringBase = dotRadius
 
@@ -726,10 +733,17 @@ private class MarkerAnimator(private val id: String, private val colour: String,
         }
     }
 
-    fun moveTo(lat: Double, lon: Double, accuracyM: Float, isStale: Boolean) {
-        val fresh = target != (lat to lon)
+    /**
+     * Moves to a new reading. With [ahead], the marker eases onto the path from the reading and keeps going
+     * along it at the reading's speed until the next one, so it glides instead of hopping.
+     */
+    fun moveTo(lat: Double, lon: Double, accuracyM: Float, isStale: Boolean, ahead: app.homing.places.Glide? = null) {
+        val next = ahead?.takeIf { !isStale && it.path.size >= 2 }
+        val fresh = target != (lat to lon) || next != plan
         target = lat to lon
-        if (fresh && current != null && !isStale) rippleOnce()
+        plan = next
+        // The ripple marks a new reading arriving; while gliding they come every few seconds, so it rests.
+        if (fresh && current != null && !isStale && next == null) rippleOnce()
         stale = isStale
         dot?.setProperties(PropertyFactory.circleColor(if (isStale) STALE else colour))
         badge?.setProperties(PropertyFactory.iconOpacity(if (isStale) 0.55f else 1f))
@@ -738,15 +752,35 @@ private class MarkerAnimator(private val id: String, private val colour: String,
         if (!fresh && from != null) return
         glide?.cancel()
         if (from == null) {
-            set(lat, lon)
+            val start = next?.path?.first() ?: (lat to lon)
+            set(start.first, start.second)
+            if (next == null) return
+        }
+        if (next != null) {
+            val origin = current ?: return
+            val began = System.currentTimeMillis()
+            val runFor = (next.fixTime + next.maxMs - began).coerceAtLeast(0) + BLEND_MS
+            glide = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = runFor
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    val now = System.currentTimeMillis()
+                    val p = next.at(now)
+                    val u = ((now - began).toDouble() / BLEND_MS).coerceIn(0.0, 1.0)
+                    val e = 1 - (1 - u) * (1 - u) * (1 - u)
+                    set(origin.first + (p.first - origin.first) * e, origin.second + (p.second - origin.second) * e)
+                }
+                start()
+            }
             return
         }
+        val start = from ?: return
         glide = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1200
             interpolator = DecelerateInterpolator()
             addUpdateListener { a ->
                 val t = (a.animatedValue as Float).toDouble()
-                set(from.first + (lat - from.first) * t, from.second + (lon - from.second) * t)
+                set(start.first + (lat - start.first) * t, start.second + (lon - start.second) * t)
             }
             start()
         }
@@ -795,6 +829,8 @@ private class MarkerAnimator(private val id: String, private val colour: String,
     }
 
     companion object {
+        /** How long a marker takes to ease onto a new reading's path. */
+        private const val BLEND_MS = 900L
         fun tappableLayers(id: String) = arrayOf("$id-dot", "$id-badge")
     }
 }

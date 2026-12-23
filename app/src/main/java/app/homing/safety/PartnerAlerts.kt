@@ -51,6 +51,11 @@ object PartnerAlerts {
         }
         // Nothing from a phone marked lost is trusted: whoever has it now could be sending it.
         if (LostPhone.isLost(dao.partner())) return false
+        // Map open on the other phone: frequent and short-lived, so not logged as an event.
+        if (Watch.isWatch(kind)) {
+            if (dao.sharingState()?.paused != true) Watch.onPartner(context, kind)
+            return true
+        }
         val at = SafetyStore.wholeSecond(time)
         val type = "partner_$kind"
         if (dao.countEvents(type, at) > 0) return false
