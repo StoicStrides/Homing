@@ -127,6 +127,15 @@ import app.homing.ui.HomingCard
 import app.homing.ui.QuietButton
 import app.homing.ui.theme.HomingColors
 import kotlinx.coroutines.delay
+import app.homing.map.Roads
+import app.homing.places.Glide
+import app.homing.places.RoadMatch
+import app.homing.safety.Watch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
 
 @Composable
@@ -158,6 +167,29 @@ fun MapScreen(
     val places by remember { PlaceStore.placesFlow(app) }.collectAsState(initial = emptyList())
     val presence by remember { PlaceStore.presenceFlow(app) }.collectAsState(initial = emptyList())
     val items by remember { ItemStore.itemsFlow(app) }.collectAsState(initial = emptyList())
+    // While this map is open, both phones send positions every few seconds when moving (see Watch).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            try {
+                // Renew straight away whenever the link comes up, so the other phone hears promptly.
+                LocationService.link.map { it.state == LinkStatus.State.CONNECTED }.distinctUntilChanged().collectLatest {
+                    while (true) {
+                        Watch.renew(app)
+                        delay(Watch.RENEW_MS)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) { Watch.end(app) }
+            }
+        }
+    }
+    // Markers glide between readings that come every few seconds, along the roads in the offline map.
+    val roads by produceState<Roads?>(null, mapFile) { value = withContext(Dispatchers.IO) { Roads.of(mapFile) } }
+    val shownMe by produceState<Pair<LocationPointEntity?, Glide?>>(me to null, me, roads) { value = me to planGlide(app, me, roads) }
+    val shownPartner by produceState<Pair<LocationPointEntity?, Glide?>>(partnerPoint to null, partnerPoint, roads) {
+        value = partnerPoint to planGlide(app, partnerPoint, roads)
+    }
     // Pictures start from the last ones decoded, so reopening the map never flashes the letters first.
     val pictureRows by remember { ItemStore.picturesFlow(app) }.collectAsState(initial = null)
     val pictures by produceState(Pictures.lastDecoded, pictureRows) {
@@ -233,7 +265,9 @@ fun MapScreen(
     Box(Modifier.fillMaxSize()) {
         if (mapInfo != null) {
             HomingMap(
-                mapFile, mapInfo, me, partnerPoint, recenter, Modifier.fillMaxSize(),
+                mapFile, mapInfo, shownMe.first, shownPartner.first, recenter, Modifier.fillMaxSize(),
+                myGlide = shownMe.second,
+                partnerGlide = shownPartner.second,
                 places = shownPlaces,
                 occupied = presence.mapNotNull { it.placeId }.toSet(),
                 focus = focus,
@@ -817,6 +851,24 @@ private fun partnerDetail(
 }
 
 private const val LOST_CONTACT_MIN = 30L
+
+/** How [point]'s marker should move until the next reading, if readings are coming every few seconds. */
+private suspend fun planGlide(context: android.content.Context, point: LocationPointEntity?, roads: Roads?): Glide? {
+    point ?: return null
+    if (System.currentTimeMillis() - point.time > RoadMatch.MAX_AGE_MS) return null
+    return withContext(Dispatchers.Default) {
+        runCatching {
+            val recent = HomingDatabase.get(context).dao().pointsBetween(point.owner, point.time - 60_000, point.time + 1)
+                .filter { it.time <= point.time }.takeLast(6)
+                .map { RoadMatch.Reading(it.latitude, it.longitude, it.accuracyM, it.time, it.speedMps) }
+            if (recent.size < 2 || recent.last().time != point.time || point.time - recent[recent.size - 2].time > RoadMatch.MAX_GAP_MS) {
+                null
+            } else {
+                RoadMatch.glide(recent, roads?.near(listOf(point.latitude to point.longitude), 250.0), System.currentTimeMillis())
+            }
+        }.getOrNull()
+    }
+}
 
 /** How much of the map the timeline sheet covers, so routes are framed above it. */
 private const val TIMELINE_SHEET = 0.62f

@@ -459,6 +459,9 @@ fun TimelineSheet(
                 CorrectionStore.falseSpots(context, owner, zones),
             )
         }
+        // Then redraw the journeys along the roads they followed (reading the map's roads can take a moment).
+        val built = value ?: return@produceState
+        value = withContext(Dispatchers.Default) { alongRoads(context, built) }
     }
     val routeFor by rememberUpdatedState(onRoute)
     LaunchedEffect(entries) {
@@ -567,6 +570,19 @@ private fun VisitRow(
             canFix -> QuietButton("Fix", onFix, color = HomingColors.Blush)
             visit.zone == null -> QuietButton("Mark", { onMarkPlace(visit.latitude, visit.longitude) }, color = HomingColors.Blush)
         }
+    }
+}
+
+/** Journeys redrawn along the roads they followed, from the offline map; as they were if there's no map. */
+private fun alongRoads(context: android.content.Context, entries: List<TimelineEntry>): List<TimelineEntry> {
+    val roads = app.homing.map.Roads.of(app.homing.map.MapFile.location(context.filesDir)) ?: return entries
+    return entries.map { e ->
+        if (e !is TimelineEntry.Journey || e.path.size < 3) return@map e
+        runCatching {
+            val seconds = ((e.end - e.start) / 1000.0).coerceAtLeast(1.0)
+            val near = roads.near(e.path, 100.0) ?: return@runCatching e
+            e.copy(path = app.homing.places.RoadMatch.follow(e.path, near, app.homing.places.RoadMatch.modeFor(e.distanceM / seconds)))
+        }.getOrDefault(e)
     }
 }
 
