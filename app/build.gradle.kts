@@ -19,7 +19,11 @@ android {
         versionName = "0.13.1"
         // Every recent Android phone is 64-bit Arm; leaving out other chips keeps the APK much smaller.
         ndk { abiFilters += setOf("arm64-v8a") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Emulators are x86: only the debug build used for tests gets that code.
+    buildTypes.getByName("debug") { ndk { abiFilters += "x86_64" } }
+    sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
 
     // The permanent signing key, supplied by GitHub Actions from encrypted secrets. Every build must be
     // signed with the same key, or Android refuses to install it over the previous version.
@@ -57,6 +61,7 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions { unitTests { isIncludeAndroidResources = true } }
     packaging {
         resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF")
     }
@@ -110,6 +115,13 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation(libs.junit)
+    // Tests only: runs the app's own logic with a throwaway database. Never part of the app.
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.room:room-testing:2.8.5")
 }
 
 // Privacy guard: Homing may only ship libraries from this list. Anything else (analytics, ads,

@@ -1,0 +1,96 @@
+package app.homing.stress
+
+import android.content.Context
+import android.util.Log
+import androidx.test.platform.app.InstrumentationRegistry
+import app.homing.crypto.Identity
+import app.homing.data.HomingDatabase
+import app.homing.data.HomingRepository
+import app.homing.data.LocationPointEntity
+import app.homing.data.SafetyStore
+import app.homing.location.LocationService
+import app.homing.pairing.PairingPayload
+import app.homing.safety.LostPhone
+import app.homing.safety.PartnerAlerts
+import app.homing.safety.SosController
+import app.homing.security.DatabaseKeyStore
+import app.homing.transport.OnionKeys
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+import java.io.File
+import java.security.KeyStore
+
+/** Single steps for ci/stress.sh, which kills, reboots and changes the phone between them. Facts go to the log as "STRESS". */
+class Device {
+    private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dao get() = HomingDatabase.get(context).dao()
+    private fun say(text: String) { Log.i("STRESS", text) }
+
+    /** A phone that's set up (PIN 4826), paired with a partner, and sharing. */
+    @Test fun prepare() = runBlocking {
+        val repo = HomingRepository(dao)
+        repo.completeSetup("Toby", "+447700900001", "4826", null, false)
+        val liv = Identity.generate()
+        repo.confirmPairing(PairingPayload.forIdentity(liv, "Liv", "+447700900002", OnionKeys.generate().address), "123")
+        repo.enableSharing()
+        val now = System.currentTimeMillis()
+        for ((owner, lat) in listOf("me" to 43.7731, "partner" to 43.7741)) {
+            dao.addPoint(LocationPointEntity(owner = owner, time = now, latitude = lat, longitude = 11.2560, accuracyM = 8f, speedMps = null, batteryPercent = 70))
+        }
+        say("prepared")
+    }
+
+    @Test fun sos() = runBlocking {
+        SosController.start(context, silent = false)
+        delay(12_000)
+        val s = SafetyStore.get(context)
+        say("sos active=${s.sosActive} serviceRunning=${LocationService.status.value.running} tor=${LocationService.torState.value} waiting=${dao.outboxCount()}")
+    }
+
+    @Test fun state() = runBlocking {
+        val s = SafetyStore.get(context)
+        say("state paired=${dao.partner() != null} points=${dao.pointsSince("me", 0).size} sos=${s.sosActive} waiting=${dao.outboxCount()}")
+    }
+
+    @Test fun partnerSos() = runBlocking {
+        PartnerAlerts.onEvent(context, PartnerAlerts.KIND_SOS_START, System.currentTimeMillis())
+        delay(1_500)
+    }
+
+    @Test fun badPosition() = runBlocking {
+        dao.addPoint(LocationPointEntity(owner = "partner", time = System.currentTimeMillis() + 1000, latitude = 200.0, longitude = 11.0, accuracyM = 8f, speedMps = null, batteryPercent = 70))
+    }
+
+    /** What's left if the phone's secure storage loses Homing's key (it can, after some system updates). */
+    @Test fun loseKey() {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("homing_db_wrapping_key")
+    }
+
+    /** Erasing, cut off after its first step (battery pulled). */
+    @Test fun halfErase() = DatabaseKeyStore(context).destroy()
+
+    @Test fun erase() = LostPhone.erase(context)
+
+    @Test fun damageDatabase() {
+        HomingDatabase.get(context).close()
+        java.io.RandomAccessFile(context.getDatabasePath("homing.db"), "rw").use { it.seek(0); it.write(ByteArray(4096) { 7 }) }
+        context.getDatabasePath("homing.db-wal").delete()
+    }
+
+    @Test fun files() {
+        fun walk(f: File): List<String> = if (f.isDirectory) f.listFiles().orEmpty().flatMap(::walk) else listOf(f.path.removePrefix(context.applicationInfo.dataDir) + ":" + f.length())
+        say("files " + walk(File(context.applicationInfo.dataDir)).filter { "code_cache" !in it }.joinToString(" "))
+    }
+
+    /** Runs Homing's own checks on each APK the script made. */
+    @Test fun checkApks() {
+        val phone = Class.forName("app.homing.updates.Updates\$Phone").declaredConstructors.first().apply { isAccessible = true }.newInstance(context)
+        val check = phone.javaClass.getMethod("check", String::class.java, Long::class.javaPrimitiveType, File::class.java)
+        File(context.filesDir, "apks").listFiles()!!.sortedBy { it.name }.forEach { file ->
+            val claimed = file.name.substringAfter('-').substringBefore('.').toLong()
+            val answer = runCatching { check.invoke(phone, "app.homing", claimed, file) }
+            say("apk ${file.name} -> ${answer.getOrElse { "threw $it" } ?: "ACCEPTED"}")
+        }
+    }
+}

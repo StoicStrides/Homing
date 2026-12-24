@@ -1,0 +1,62 @@
+name: Stress tests
+
+# Emulator tests only: nothing here is part of the app or its releases.
+on:
+  push:
+    branches: [stress-test]
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 34, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the test versions
+        run: |
+          ./gradlew assembleDebug assembleDebugAndroidTest -q --console=plain
+          mkdir -p apks && cp app/build/outputs/apk/debug/app-debug.apk app.apk && cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk test.apk
+          sed -i 's/versionCode = 18/versionCode = 19/' app/build.gradle.kts && ./gradlew assembleDebug -q --console=plain && cp app/build/outputs/apk/debug/app-debug.apk apks/newer-19.apk
+          sed -i 's/versionCode = 19/versionCode = 12/' app/build.gradle.kts && ./gradlew assembleDebug -q --console=plain && cp app/build/outputs/apk/debug/app-debug.apk apks/older-12.apk
+          bt=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore other.p12 -storetype PKCS12 -storepass android -alias x -keyalg RSA -keysize 2048 -dname "CN=Someone else" -validity 9999 2>/dev/null
+          cp apks/newer-19.apk apks/wrongkey-19.apk && $bt/apksigner sign --ks other.p12 --ks-pass pass:android apks/wrongkey-19.apk && rm -f apks/*.idsig
+          python3 - <<'P'
+          d = bytearray(open('apks/newer-19.apk', 'rb').read())
+          i = d.find(b'classes.dex') + 5000
+          d[i] ^= 0xFF
+          open('apks/tampered-19.apk', 'wb').write(d)
+          open('apks/half-19.apk', 'wb').write(d[:len(d) // 2])
+          P
+          ls -la apks
+          git clone -q --depth 1 https://github.com/protomaps/PMTiles pm && cp "pm/spec/v3/protomaps(vector)ODbL_firenze.pmtiles" map.pmtiles
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Run
+        run: |
+          img="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "$img" emulator platform-tools > /dev/null
+          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "$img" --device pixel_6 > /dev/null
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 3072 > emulator.log 2>&1 &
+          adb wait-for-device; timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done'
+          ci/stress.sh app.apk test.apk apks map.pmtiles
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-${{ matrix.api }}
+          path: |
+            stress-out
+            emulator.log
+          retention-days: 5
