@@ -69,35 +69,6 @@ object RoadMatch {
     }
 
     /**
-     * A line through [points] that follows the roads: the points in between are fitted to roads, with the
-     * roads' own bends between them. The first and last points stay put, as they're the stops either end.
-     */
-    fun follow(points: List<Pair<Double, Double>>, roads: List<Road>, mode: Mode, accuracyM: Float = 15f): List<Pair<Double, Double>> {
-        if (points.size < 3 || roads.isEmpty()) return points
-        val ctx = Ctx(Plane(points[0].first, points[0].second), roads, mode)
-        val inner = points.subList(1, points.size - 1).map { Reading(it.first, it.second, accuracyM) }
-        val snaps = matchIn(ctx, inner)
-        val p = ctx.plane
-        val out = ArrayList<Pair<Double, Double>>()
-        out += points.first()
-        for (k in inner.indices) {
-            val c = snaps[k]
-            if (c == null) {
-                out += inner[k].latitude to inner[k].longitude
-                continue
-            }
-            val before = if (k > 0) snaps[k - 1] else null
-            if (before != null) {
-                val gc = hypot(p.x(inner[k].longitude) - p.x(inner[k - 1].longitude), p.y(inner[k].latitude) - p.y(inner[k - 1].latitude))
-                if (gc <= MAX_LINK_M) for ((x, y) in via(ctx, before, c, gc)) out += p.lat(y) to p.lon(x)
-            }
-            out += p.lat(c.y) to p.lon(c.x)
-        }
-        out += points.last()
-        return out
-    }
-
-    /**
      * How a marker should move until the next reading: from the latest reading (fitted to its road when the
      * reading is rough; kept as it is when it's good and close, so it stays on the right side of the road),
      * along the road in the direction of travel, or straight on with no road. Null when readings aren't
@@ -225,7 +196,7 @@ object RoadMatch {
     private class Join(val alongA: Double, val alongB: Double, val gap: Double)
 
     private class Ctx(val plane: Plane, roads: List<Road>, val mode: Mode) {
-        val lines = roads.filter { it.lat.size >= 2 && allowed(it.kind, mode) }.map { Line(it, plane) }
+        val lines = roads.filter { it.lat.size >= 2 && Trace.allowed(it.kind, mode) }.map { Line(it, plane) }
         private val joins = HashMap<Long, Join?>()
 
         fun join(a: Line, b: Line): Join? {
@@ -233,12 +204,6 @@ object RoadMatch {
             if (joins.containsKey(key)) return joins[key]
             return closest(a, b).also { joins[key] = it }
         }
-    }
-
-    private fun allowed(kind: String, mode: Mode) = when (mode) {
-        Mode.WALK -> kind != "highway" && kind != "rail"
-        Mode.MIXED -> kind != "rail"
-        Mode.VEHICLE -> kind != "path"
     }
 
     private fun radius(accuracyM: Float, mode: Mode): Double = when (mode) {
@@ -342,15 +307,6 @@ object RoadMatch {
         if (a.line === b.line) return abs(b.along - a.along)
         val j = ctx.join(a.line, b.line) ?: return null
         return abs(a.along - j.alongA) + j.gap + abs(b.along - j.alongB)
-    }
-
-    /** The road's own shape between two matched spots, or nothing if the way round is implausible. */
-    private fun via(ctx: Ctx, a: Cand, b: Cand, gc: Double): List<Pair<Double, Double>> {
-        val route = route(ctx, a, b) ?: return emptyList()
-        if (route > 2.5 * gc + 50) return emptyList()
-        if (a.line === b.line) return a.line.between(a.along, b.along)
-        val j = ctx.join(a.line, b.line) ?: return emptyList()
-        return a.line.between(a.along, j.alongA) + a.line.point(j.alongA) + b.line.point(j.alongB) + b.line.between(j.alongB, b.along)
     }
 
     /** Points [metres] onward from [s] along its road in direction [dir], carrying on across a tile edge. */

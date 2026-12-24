@@ -38,32 +38,6 @@ class RoadMatchTest {
     }
 
     @Test
-    fun aJourneyFollowsTheBendInsteadOfCuttingTheCorner() {
-        val bend = road(1, "minor_road", 0.0 to 0.0, 100.0 to 0.0, 100.0 to 100.0)
-        val points = listOf(ll(-30.0, 10.0), ll(40.0, 2.0), ll(98.0, 60.0), ll(120.0, 130.0))
-        val path = RoadMatch.follow(points, listOf(bend), RoadMatch.Mode.WALK)
-        assertEquals(points.first(), path.first())
-        assertEquals(points.last(), path.last())
-        assertTrue(path.any { metres(it, ll(100.0, 0.0)) < 1.0 })
-    }
-
-    @Test
-    fun turningOntoAnotherRoadGoesThroughTheJunction() {
-        val first = road(1, "minor_road", 0.0 to 0.0, 100.0 to 0.0)
-        val second = road(2, "major_road", 100.0 to 0.0, 100.0 to 100.0)
-        val points = listOf(ll(-30.0, 10.0), ll(40.0, 3.0), ll(97.0, 60.0), ll(120.0, 130.0))
-        val path = RoadMatch.follow(points, listOf(first, second), RoadMatch.Mode.MIXED)
-        assertTrue(path.any { metres(it, ll(100.0, 0.0)) < 1.0 })
-    }
-
-    @Test
-    fun walkingAwayFromAnyPathStaysWhereItWas() {
-        val street = road(1, "minor_road", 0.0 to 0.0, 200.0 to 0.0)
-        val points = listOf(ll(0.0, 80.0), ll(50.0, 80.0), ll(100.0, 80.0), ll(150.0, 80.0))
-        assertEquals(points, RoadMatch.follow(points, listOf(street), RoadMatch.Mode.WALK))
-    }
-
-    @Test
     fun eachPaceKeepsToItsOwnKindOfWay() {
         val footpath = road(1, "path", 0.0 to 0.0, 200.0 to 0.0)
         val motorway = road(2, "highway", 0.0 to 0.0, 200.0 to 0.0)
