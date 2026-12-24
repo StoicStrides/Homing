@@ -21,4 +21,13 @@ class ManifestTest {
         if (code.contains("sendDataMessage") || code.contains("sendTextMessage")) assertTrue(declares("SEND_SMS"))
         if (code.contains("SMS_RECEIVED")) assertTrue(declares("RECEIVE_SMS"))
     }
+
+    @Test
+    fun everyAppThatCanBeUpdatedIsVisible() {
+        assertTrue(declares("REQUEST_INSTALL_PACKAGES"))
+        // Without a <queries> entry Android pretends the app isn't installed.
+        app.homing.updates.Updates.APPS.keys.filter { it != "app.homing" }.forEach {
+            assertTrue("$it isn't under <queries>", manifest.contains("<package android:name=\"$it\" />"))
+        }
+    }
 }

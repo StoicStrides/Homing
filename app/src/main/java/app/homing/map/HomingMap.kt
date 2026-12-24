@@ -298,6 +298,8 @@ data class DayRoute(
     val journeys: List<List<Pair<Double, Double>>>,
     val stops: List<Pair<Double, Double>>,
     val selected: List<Pair<Double, Double>>? = null,
+    /** When each of [journeys] began. */
+    val starts: List<Long> = emptyList(),
 ) {
     fun allPoints() = journeys.flatten() + stops
 }
@@ -549,7 +551,11 @@ private class RouteLayer {
             // A new day fades in; the same day redrawn (fitted to roads, or corrected) just updates.
             if (old == null || old.key != route.key) baseNow = 0f
         }
-        route?.selected?.let { if (it != old?.selected) { picked?.setGeoJson(lineFeatures(listOf(it))); pickNow = 0f } }
+        route?.selected?.let {
+            if (it != old?.selected) picked?.setGeoJson(lineFeatures(listOf(it)))
+            // The same journey a bit longer just grows; another one fades in.
+            if (it.firstOrNull() != old?.selected?.firstOrNull()) pickNow = 0f
+        }
         val baseTo = when {
             route == null -> 0f
             route.selected != null -> 0.35f

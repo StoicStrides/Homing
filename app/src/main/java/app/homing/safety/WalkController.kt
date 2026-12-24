@@ -53,7 +53,7 @@ object WalkController {
 
     fun isSpot(destination: String) = destination.startsWith(SPOT)
 
-    private fun spot(destination: String): Pair<Double, Double>? {
+    fun spot(destination: String): Pair<Double, Double>? {
         if (!isSpot(destination)) return null
         val parts = destination.removePrefix(SPOT).split(',')
         val lat = parts.getOrNull(0)?.toDoubleOrNull() ?: return null

@@ -99,6 +99,12 @@ import app.homing.places.TimelineEntry
 import app.homing.ui.GradientButton
 import app.homing.ui.QuietButton
 import app.homing.ui.theme.HomingColors
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -444,8 +450,7 @@ fun TimelineSheet(
     var fixing by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val entries by produceState<List<TimelineEntry>?>(null, owner, daysAgo, places, refresh) {
-        value = null
-        value = withContext(Dispatchers.IO) {
+        suspend fun load() = withContext(Dispatchers.IO) {
             val zone = ZoneId.systemDefault()
             val day = LocalDate.now(zone).minusDays(daysAgo.toLong())
             val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -459,9 +464,19 @@ fun TimelineSheet(
                 CorrectionStore.falseSpots(context, owner, zones),
             )
         }
+        value = null
+        val built = load()
+        value = built
         // Then redraw the journeys along the roads they followed (reading the map's roads can take a moment).
-        val built = value ?: return@produceState
         value = withContext(Dispatchers.Default) { alongRoads(context, built) }
+        if (daysAgo > 0) return@produceState
+        // Today carries on while it's open, but holds still while an entry is being corrected.
+        HomingDatabase.get(context).dao().latestPointFlow(owner).map { it?.time }.distinctUntilChanged().drop(1).conflate().collect {
+            snapshotFlow { fixing }.first { it == null }
+            val fresh = withContext(Dispatchers.Default) { alongRoads(context, load()) }
+            if (fixing == null && fresh != value) value = fresh
+            delay(LIVE_TIMELINE_MS)
+        }
     }
     val routeFor by rememberUpdatedState(onRoute)
     LaunchedEffect(entries) {
@@ -471,6 +486,7 @@ fun TimelineSheet(
                 "$owner-$daysAgo",
                 list.filterIsInstance<TimelineEntry.Journey>().map { it.path },
                 list.filterIsInstance<TimelineEntry.Visit>().map { it.latitude to it.longitude },
+                starts = list.filterIsInstance<TimelineEntry.Journey>().map { it.start },
             ),
         )
     }
@@ -572,6 +588,9 @@ private fun VisitRow(
         }
     }
 }
+
+/** Today's timeline refreshes at most this often while it's open. */
+private const val LIVE_TIMELINE_MS = 10_000L
 
 /** Journeys redrawn along the roads they followed, from the offline map; as they were if there's no map. */
 private fun alongRoads(context: android.content.Context, entries: List<TimelineEntry>): List<TimelineEntry> {
