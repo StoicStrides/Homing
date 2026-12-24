@@ -43,6 +43,15 @@ interface PeerStore {
     suspend fun onCorrection(message: WireMessage.Correction) {}
 }
 
+/** Large transfers that ride on the connection while it's up, outside the outbox: app updates. */
+interface BulkPeer {
+    fun onConnected(send: (WireMessage) -> Unit)
+
+    /** Called on the receiving thread: hand the work elsewhere. */
+    fun onMessage(message: WireMessage)
+    fun onDisconnected(send: (WireMessage) -> Unit)
+}
+
 data class LinkStatus(
     val state: State = State.STOPPED,
     /** When anything was last heard from the partner's phone. */
@@ -75,6 +84,7 @@ class PeerLink(
     private val store: PeerStore,
     private val via: String,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val bulk: BulkPeer? = null,
 ) {
     private val _status = MutableStateFlow(LinkStatus())
     val status: StateFlow<LinkStatus> = _status.asStateFlow()
@@ -199,6 +209,8 @@ class PeerLink(
         _status.value = _status.value.copy(state = LinkStatus.State.CONNECTED, via = via)
 
         val sender = scope.launch(Dispatchers.IO) { sendLoop(active) }
+        val bulkSend: (WireMessage) -> Unit = active.session::send
+        bulk?.onConnected(bulkSend)
         try {
             receiveLoop(active)
         } catch (e: Exception) {
@@ -207,6 +219,7 @@ class PeerLink(
         } finally {
             sender.cancel()
             active.close()
+            bulk?.onDisconnected(bulkSend)
             lock.withLock { if (current === active) current = null }
             if (current == null && _status.value.state != LinkStatus.State.STOPPED) {
                 _status.value = _status.value.copy(state = LinkStatus.State.WAITING)
@@ -270,6 +283,9 @@ class PeerLink(
                     active.session.send(WireMessage.Ack(listOf(message.id)))
                 }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
+                is WireMessage.AppVersions, is WireMessage.UpdateOffer, is WireMessage.UpdateAsk,
+                is WireMessage.UpdateList, is WireMessage.UpdateChunk,
+                -> bulk?.onMessage(message)
                 WireMessage.Ping -> active.session.send(WireMessage.Pong)
                 WireMessage.Pong, is WireMessage.Unknown -> Unit
             }

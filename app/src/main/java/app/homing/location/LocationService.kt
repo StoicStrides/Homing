@@ -246,6 +246,7 @@ class LocationService : Service() {
         }
         LostContact.check(this, thisPhoneOffline = _torState.value != TorLink.State.READY, now = now)
         WalkController.tick(this, now)
+        if (partnerReady) app.homing.updates.Updates.engine(this).tick()
         // Keeps "2 min ago" on the widget roughly right.
         if (now - lastWidgetTick >= 5 * 60_000L) {
             lastWidgetTick = now
@@ -332,7 +333,9 @@ class LocationService : Service() {
 
     /** Faster reconnecting while every update matters. */
     private fun updateUrgency() {
-        peerLink?.urgent = sosMode || walkMode || liveMode || watchMode
+        val urgent = sosMode || walkMode || liveMode || watchMode
+        peerLink?.urgent = urgent
+        app.homing.updates.Updates.busy = urgent
     }
 
     /** Shares every 10 seconds until [until] (0 stops it now). */
@@ -580,6 +583,7 @@ class LocationService : Service() {
             connector = { tor.connect(partner.onionAddress) },
             store = DbPeerStore(this, dao),
             via = "Tor",
+            bulk = if (partnerReady) app.homing.updates.Updates.engine(this) else null,
         )
         torLink = tor
         peerLink = peer

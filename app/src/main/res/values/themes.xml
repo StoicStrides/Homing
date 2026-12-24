@@ -5,6 +5,10 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <style name="Theme.Homing.Dialog" parent="Theme.Homing">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
     <color name="homing_background">#FF0D0C11</color>
     <color name="homing_midnight">#FF07070A</color>
 </resources>

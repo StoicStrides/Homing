@@ -51,7 +51,7 @@ import java.util.Date
  * and end it with your PIN (the duress PIN makes it look ended but starts a silent SOS).
  */
 @Composable
-fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: String, onClose: () -> Unit) {
+fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: String, eta: String? = null, onClose: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -98,6 +98,7 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                     (destination?.let { "Heading to $it" } ?: "On your way") + " · started ${time(state.walkStartedAt)}",
                     style = MaterialTheme.typography.titleMedium,
                 )
+                eta?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted) }
                 if (state.walkCheckAskedAt != 0L) {
                     Spacer(Modifier.height(12.dp))
                     Text("Are you OK? An SOS goes off soon unless you answer.", style = MaterialTheme.typography.titleSmall, color = HomingColors.Alert)

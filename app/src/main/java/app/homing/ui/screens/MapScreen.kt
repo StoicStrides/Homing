@@ -277,7 +277,8 @@ fun MapScreen(
                 items = mapItems,
                 trails = trails,
                 pin = pin,
-                route = route?.copy(selected = picked?.path),
+                // By start time: the journey's own line changes as it's fitted to the roads, or still going on.
+                route = route?.let { r -> r.copy(selected = picked?.let { p -> r.journeys.getOrNull(r.starts.indexOf(p.start)) }) },
                 onLongPress = { lat, lon ->
                     val current = panel
                     panel = when {
@@ -310,11 +311,14 @@ fun MapScreen(
             AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
 
+        val myWalkEta = rememberWalkEta(safety?.walkActive == true, safety?.walkDestinationId.orEmpty(), places, me, roads)
         SafetyBanners(
             partner, unlockedWithDuress,
             Modifier.align(Alignment.TopCenter).widthIn(max = 640.dp).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp),
             placeName = ::placeName,
             onOpenWalk = { panel = PlacePanel.Walk },
+            partnerEta = rememberWalkEta(safety?.partnerWalkActive == true, safety?.partnerWalkDestinationId.orEmpty(), places, partnerPoint, roads),
+            myEta = myWalkEta,
         )
 
         AnimatedContent(
@@ -370,6 +374,7 @@ fun MapScreen(
                     }
                 }
                 is PlacePanel.Person -> PersonSheet(
+                    journeyEta = rememberJourneyEta(places, if (current.owner == LocationPointEntity.OWNER_ME) me else partnerPoint, roads),
                     owner = current.owner, partner = partner, me = me, partnerPoint = partnerPoint, partnerPaused = partnerPaused,
                     link = link, torState = torState, status = status,
                     presence = placeOf(current.owner), placeName = placeName(placeOf(current.owner)?.placeId),
@@ -482,7 +487,7 @@ fun MapScreen(
                         onClose = { panel = PlacePanel.None },
                     )
                 }
-                PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName) { panel = PlacePanel.None } }
+                PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName, myWalkEta) { panel = PlacePanel.None } }
                 PlacePanel.Items -> ItemsSheet(
                     items, pictures, partner.displayName, places,
                     onEdit = { panel = PlacePanel.EditItem(ItemDraft.of(it)) },
@@ -655,6 +660,7 @@ private fun PersonSheet(
     onShowOnMap: (LocationPointEntity) -> Unit,
     onTimeline: () -> Unit,
     onClose: () -> Unit,
+    journeyEta: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -689,6 +695,7 @@ private fun PersonSheet(
                     Text(
                         when {
                             placeName != null && presence != null -> "At $placeName since ${clockTime(presence.since)}"
+                            journeyEta != null -> journeyEta
                             point != null -> "Not at a marked place"
                             else -> "No location yet"
                         },

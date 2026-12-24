@@ -1,5 +1,7 @@
 package app.homing.transport
 
+import app.homing.updates.Chunk
+import app.homing.updates.Chunks
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -92,6 +94,27 @@ sealed class WireMessage {
     /** A message type from a newer version of Homing: ignored, so the two phones can be updated at different times. */
     data class Unknown(val type: Int) : WireMessage()
 
+    // Sharing app updates (see the updates package). Sent only while connected, never queued, and ignored
+    // by versions from before it existed.
+
+    /** Which of our apps this phone has, with their version codes. */
+    data class AppVersions(val apps: List<Pair<String, Long>>) : WireMessage()
+
+    /** The sender has a newer [app] than the receiver said it has. */
+    class UpdateOffer(
+        val app: String, val version: Long, val versionName: String, val size: Long, val sha256: ByteArray, val chunks: Int,
+    ) : WireMessage()
+
+    /**
+     * Asks for the list of pieces from [listFrom] on, or if that's negative for the pieces [chunks].
+     * [now]: don't wait for Wi-Fi.
+     */
+    data class UpdateAsk(val app: String, val version: Long, val listFrom: Int, val chunks: List<Int>, val now: Boolean) : WireMessage()
+
+    class UpdateList(val app: String, val version: Long, val from: Int, val chunks: List<Chunk>) : WireMessage()
+
+    class UpdateChunk(val app: String, val version: Long, val index: Int, val data: ByteArray) : WireMessage()
+
     fun encode(): ByteArray {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
@@ -132,6 +155,32 @@ sealed class WireMessage {
                     out.writeUTF(placeId); out.writeLong(updatedAt); out.writeBoolean(deleted)
                     out.writeBoolean(senderTimeline); out.writeDouble(spotLat); out.writeDouble(spotLon)
                 }
+                is AppVersions -> {
+                    require(apps.size <= MAX_APPS)
+                    out.writeByte(TYPE_APP_VERSIONS); out.writeByte(apps.size)
+                    apps.forEach { (app, version) -> out.writeUTF(app); out.writeLong(version) }
+                }
+                is UpdateOffer -> {
+                    out.writeByte(TYPE_UPDATE_OFFER); out.writeUTF(app); out.writeLong(version); out.writeUTF(versionName)
+                    out.writeLong(size); out.write(sha256.copyOf(32)); out.writeInt(chunks)
+                }
+                is UpdateAsk -> {
+                    require(chunks.size <= MAX_ASK)
+                    out.writeByte(TYPE_UPDATE_ASK); out.writeUTF(app); out.writeLong(version); out.writeInt(listFrom)
+                    out.writeBoolean(now); out.writeShort(chunks.size); chunks.forEach(out::writeInt)
+                }
+                is UpdateList -> {
+                    require(chunks.size <= MAX_LIST)
+                    out.writeByte(TYPE_UPDATE_LIST); out.writeUTF(app); out.writeLong(version); out.writeInt(from)
+                    out.writeShort(chunks.size); chunks.forEach { out.writeShort(it.length); out.write(it.hash) }
+                }
+                is UpdateChunk -> {
+                    require(data.size <= Chunks.MAX)
+                    out.writeByte(TYPE_UPDATE_CHUNK); out.writeUTF(app); out.writeLong(version); out.writeInt(index)
+                    val packed = Chunks.pack(data)
+                    out.writeBoolean(packed != null)
+                    (packed ?: data).let { out.writeShort(it.size); out.write(it) }
+                }
                 Ping -> out.writeByte(TYPE_PING)
                 Pong -> out.writeByte(TYPE_PONG)
                 is Unknown -> throw IllegalArgumentException("Can't send an unknown message")
@@ -150,6 +199,14 @@ sealed class WireMessage {
         private const val TYPE_PICTURE = 7
         private const val TYPE_ITEM = 8
         private const val TYPE_CORRECTION = 9
+        private const val TYPE_APP_VERSIONS = 10
+        private const val TYPE_UPDATE_OFFER = 11
+        private const val TYPE_UPDATE_ASK = 12
+        private const val TYPE_UPDATE_LIST = 13
+        private const val TYPE_UPDATE_CHUNK = 14
+        const val MAX_APPS = 50
+        const val MAX_ASK = 64
+        const val MAX_LIST = 3000
         const val MAX_PICTURE_BYTES = 48_000
         const val HOLDER_NONE = 0
         const val HOLDER_SENDER = 1
@@ -169,6 +226,32 @@ sealed class WireMessage {
                 TYPE_EVENT -> Event(input.readLong(), input.readLong(), input.readUTF())
                 TYPE_PING -> Ping
                 TYPE_PONG -> Pong
+                TYPE_APP_VERSIONS -> AppVersions(List(input.readUnsignedByte().coerceAtMost(MAX_APPS)) { input.readUTF() to input.readLong() })
+                TYPE_UPDATE_OFFER -> UpdateOffer(
+                    input.readUTF(), input.readLong(), input.readUTF(), input.readLong(),
+                    ByteArray(32).also(input::readFully), input.readInt(),
+                )
+                TYPE_UPDATE_ASK -> {
+                    val app = input.readUTF()
+                    val version = input.readLong()
+                    val listFrom = input.readInt()
+                    val now = input.readBoolean()
+                    UpdateAsk(app, version, listFrom, List(input.readUnsignedShort().coerceAtMost(MAX_ASK)) { input.readInt() }, now)
+                }
+                TYPE_UPDATE_LIST -> UpdateList(
+                    input.readUTF(), input.readLong(), input.readInt(),
+                    List(input.readUnsignedShort().coerceAtMost(MAX_LIST)) {
+                        Chunk(input.readUnsignedShort(), ByteArray(Chunks.HASH_BYTES).also(input::readFully))
+                    },
+                )
+                TYPE_UPDATE_CHUNK -> {
+                    val app = input.readUTF()
+                    val version = input.readLong()
+                    val index = input.readInt()
+                    val packed = input.readBoolean()
+                    val data = ByteArray(input.readUnsignedShort()).also(input::readFully)
+                    UpdateChunk(app, version, index, if (packed) Chunks.unpack(data) else data)
+                }
                 TYPE_PICTURE -> {
                     val id = input.readLong()
                     val key = input.readUTF()

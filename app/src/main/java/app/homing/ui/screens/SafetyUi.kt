@@ -114,6 +114,8 @@ fun SafetyBanners(
     modifier: Modifier = Modifier,
     placeName: (String?) -> String? = { null },
     onOpenWalk: () -> Unit = {},
+    partnerEta: String? = null,
+    myEta: String? = null,
 ) {
     val context = LocalContext.current
     val state = safetyState() ?: return
@@ -129,13 +131,13 @@ fun SafetyBanners(
         AnimatedVisibility(state.partnerWalkActive && !state.partnerSosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             WalkBanner(
                 "$name is ${WalkController.walking(placeName(state.partnerWalkDestinationId), state.partnerWalkDestinationId)}",
-                "Since ${time(state.partnerWalkStartedAt)} · every 20 s",
+                partnerEta ?: "Since ${time(state.partnerWalkStartedAt)} · every 20 s",
             )
         }
         AnimatedVisibility(state.walkActive && !state.sosActive, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             WalkBanner(
                 if (state.walkCheckAskedAt != 0L) "Are you OK? Tap to answer" else WalkController.label(placeName(state.walkDestinationId), state.walkDestinationId) + " is on",
-                if (state.walkCheckAskedAt != 0L) "SOS soon unless you answer" else "Every 20 s · tap to end",
+                if (state.walkCheckAskedAt != 0L) "SOS soon unless you answer" else "${myEta ?: "Every 20 s"} · tap to end",
                 onOpenWalk,
             )
         }

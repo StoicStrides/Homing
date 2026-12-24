@@ -141,6 +141,8 @@ fun SettingsScreen(
 
         safetyCard()
 
+        partner?.let { UpdatesCard(it.displayName) }
+
         DiagnosticsCard(diagnostics, status, onLoadDiagnostics)
 
         HomingCard(modifier = Modifier.fillMaxWidth()) {
