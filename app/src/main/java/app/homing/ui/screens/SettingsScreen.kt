@@ -137,6 +137,8 @@ fun SettingsScreen(
             }
         }
 
+        StatusNotificationCard()
+
         safetyCard()
 
         DiagnosticsCard(diagnostics, status, onLoadDiagnostics)
@@ -285,6 +287,38 @@ private fun DuressPinFlow(
 }
 
 /** How sharing has been working over the last day. Counts and timings only, never positions. */
+/** Shows whether the ongoing notification is on; the switch opens Android's setting for it. */
+@Composable
+private fun StatusNotificationCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var shown by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(app.homing.location.LocationService.statusNotificationShown(context))
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        shown = app.homing.location.LocationService.statusNotificationShown(context)
+        onPauseOrDispose { }
+    }
+    HomingCard(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Ongoing notification", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (shown) "Opens Android's switch for it" else "Hidden · SOS and walks still show",
+                    style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                )
+            }
+            Switch(
+                checked = shown,
+                onCheckedChange = buzzed { _: Boolean ->
+                    runCatching { context.startActivity(app.homing.location.LocationService.statusNotificationSettings(context)) }
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
+            )
+        }
+    }
+}
+
 @Composable
 private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus, onLoad: () -> Unit) {
     var open by remember { mutableStateOf(false) }

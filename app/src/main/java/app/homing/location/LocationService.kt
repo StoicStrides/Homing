@@ -625,10 +625,10 @@ class LocationService : Service() {
             val sos = PendingIntent.getActivity(
                 this, 2, Intent(this, SosActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            return NotificationCompat.Builder(this, CHANNEL_ID)
+            return NotificationCompat.Builder(this, channelFor(sosVisible = true, walking = walkMode))
                 .setSmallIcon(R.drawable.ic_stat_homing)
                 .setContentTitle("SOS active")
-                .setContentText("Sending your location every 10 seconds. Tap to see if it's been received.")
+                .setContentText("Every 10 s · tap to check")
                 .setColor(0xFFFF4D4F.toInt())
                 .setColorized(true)
                 .setOngoing(true)
@@ -645,7 +645,7 @@ class LocationService : Service() {
             Intent(this, LocationService::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, channelFor(sosVisible = false, walking = walkMode))
             .setSmallIcon(R.drawable.ic_stat_homing)
             .setContentTitle(
                 when {
@@ -657,10 +657,9 @@ class LocationService : Service() {
             )
             .setContentText(
                 when {
-                    walkMode -> "Sharing every 20 seconds until you arrive. Open Homing to end it."
-                    liveMode -> "Every 10 seconds for a few minutes, so you can find each other."
-                    paused -> "Tap Resume to start again."
-                    else -> "Only with your partner, end-to-end encrypted."
+                    walkMode -> "Every 20 s · tap to end"
+                    liveMode -> "Every 10 s for a few minutes"
+                    else -> null
                 },
             )
             .setColor(0xFFF0388F.toInt())
@@ -735,6 +734,7 @@ class LocationService : Service() {
 
         private const val CHANNEL_ID = "sharing"
         private const val NOTIFICATION_ID = 1
+        const val CHANNEL_ACTIVE = "active_sos_walk"
         const val ACTION_PAUSE = "app.homing.PAUSE"
         const val ACTION_UPDATE_NOW = "app.homing.UPDATE_NOW"
         const val ACTION_RESUME = "app.homing.RESUME"
@@ -811,12 +811,41 @@ class LocationService : Service() {
             context.stopService(Intent(context, LocationService::class.java))
         }
 
+        /**
+         * The everyday sharing notification can be hidden by turning its channel off. An SOS or walk you
+         * started has its own channel, so it still shows. A silent SOS is never [sosVisible], so it stays hidden.
+         */
+        fun channelFor(sosVisible: Boolean, walking: Boolean) = if (sosVisible || walking) CHANNEL_ACTIVE else CHANNEL_ID
+
+        /** Whether the everyday "Sharing your location" notification shows. */
+        fun statusNotificationShown(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled()) return false
+            return manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        /** Android's own switch for it: apps can't turn a background service's notification off themselves. */
+        fun statusNotificationSettings(context: Context): Intent {
+            createChannel(context)
+            return Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+        }
+
         private fun createChannel(context: Context) {
-            val channel = NotificationChannel(CHANNEL_ID, "Location sharing", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shows while Homing is sharing your location."
-                setShowBadge(false)
-            }
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Location sharing", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Safe to turn off. Sharing carries on."
+                    setShowBadge(false)
+                },
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ACTIVE, "Your SOS and walks", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "While your SOS or walk is running."
+                    setShowBadge(false)
+                },
+            )
         }
     }
 }
