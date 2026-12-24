@@ -73,6 +73,11 @@ class PmtilesTest {
         assertTrue("found ${near.size}", near.size > 20)
         assertTrue(near.any { it.kind == "path" || it.kind == "minor_road" })
         near.forEach { r -> r.lat.forEach { assertTrue(it in 43.7..43.85) } }
+        // Inside the cathedral, inside Palazzo Vecchio, out on the river, and in Piazza della Repubblica.
+        assertTrue(roads.inBuilding(43.77315, 11.25600))
+        assertTrue(roads.inBuilding(43.76930, 11.25630))
+        assertTrue(!roads.inBuilding(43.76790, 11.25100))
+        assertTrue(!roads.inBuilding(43.77140, 11.25395))
     }
 
     private fun gzip(b: ByteArray) = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(b) } }.toByteArray()

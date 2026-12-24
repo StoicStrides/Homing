@@ -94,6 +94,9 @@ import app.homing.places.Circle
 import app.homing.places.CorrectionStore
 import app.homing.places.Fix
 import app.homing.places.PlaceStore
+import app.homing.location.LocationPolicy
+import app.homing.places.RoadMatch
+import app.homing.places.Trace
 import app.homing.places.Timeline
 import app.homing.places.TimelineEntry
 import app.homing.ui.GradientButton
@@ -456,7 +459,7 @@ fun TimelineSheet(
             val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
             val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val fixes = HomingDatabase.get(context).dao().pointsBetween(owner, from, to)
-                .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM, solid = LocationPointEntity.isSolid(it.source, it.accuracyM)) }
+                .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM, solid = LocationPointEntity.isSolid(it.source, it.accuracyM), speedMps = it.speedMps) }
             val zones = places.map(PlaceStore::zoneOf)
             Timeline.build(
                 fixes, zones,
@@ -592,15 +595,30 @@ private fun VisitRow(
 /** Today's timeline refreshes at most this often while it's open. */
 private const val LIVE_TIMELINE_MS = 10_000L
 
+/** Journeys already drawn, so a timeline that refreshes only works out the one still going on. */
+private val drawn = object : LinkedHashMap<TimelineEntry.Journey, TimelineEntry.Journey>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TimelineEntry.Journey, TimelineEntry.Journey>?) = size > 60
+}
+
 /** Journeys redrawn along the roads they followed, from the offline map; as they were if there's no map. */
 private fun alongRoads(context: android.content.Context, entries: List<TimelineEntry>): List<TimelineEntry> {
     val roads = app.homing.map.Roads.of(app.homing.map.MapFile.location(context.filesDir)) ?: return entries
     return entries.map { e ->
-        if (e !is TimelineEntry.Journey || e.path.size < 3) return@map e
-        runCatching {
+        if (e !is TimelineEntry.Journey || e.path.size < 2) return@map e
+        synchronized(drawn) { drawn[e] } ?: runCatching {
+            // The streets around the readings, and in between where they're far apart.
+            val along = e.path.zipWithNext().flatMap { (a, b) ->
+                val steps = (LocationPolicy.distanceM(a.first, a.second, b.first, b.second) / 300).toInt().coerceIn(0, 200)
+                (0..steps).map { i -> (a.first + (b.first - a.first) * i / (steps + 1)) to (a.second + (b.second - a.second) * i / (steps + 1)) }
+            } + e.path.last()
+            val near = roads.near(along, 200.0) ?: return@runCatching e
             val seconds = ((e.end - e.start) / 1000.0).coerceAtLeast(1.0)
-            val near = roads.near(e.path, 100.0) ?: return@runCatching e
-            e.copy(path = app.homing.places.RoadMatch.follow(e.path, near, app.homing.places.RoadMatch.modeFor(e.distanceM / seconds)))
+            val path = Trace.draw(
+                e.readings, e.path.first().takeIf { e.fromStop }, e.path.last().takeIf { e.toStop },
+                near, RoadMatch.modeFor(e.distanceM / seconds), roads::inBuilding,
+            )
+            val metres = path.zipWithNext().sumOf { (a, b) -> LocationPolicy.distanceM(a.first, a.second, b.first, b.second) }
+            e.copy(path = path, distanceM = metres).also { synchronized(drawn) { drawn[e] = it } }
         }.getOrDefault(e)
     }
 }

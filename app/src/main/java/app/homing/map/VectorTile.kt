@@ -1,26 +1,33 @@
 package app.homing.map
 
 /**
- * Reads the line features of one layer from a Mapbox Vector Tile: just what Homing needs to follow roads.
+ * Reads the lines or areas of one layer from a Mapbox Vector Tile: just what Homing needs to follow roads
+ * and tell when someone's inside a building.
  * Coordinates stay in tile units (0..extent).
  */
 object VectorTile {
     class Line(val kind: String, val extent: Int, val xy: IntArray)
 
     private const val LINESTRING = 2
+    private const val POLYGON = 3
 
     /** Lines in layer [layer], with their kind ("major_road", "path", "rail"…; "" if untagged). */
-    fun lines(data: ByteArray, layer: String): List<Line> {
+    fun lines(data: ByteArray, layer: String): List<Line> = read(data, layer, LINESTRING)
+
+    /** The outlines of areas in layer [layer]: outer edges and holes alike, each left open at the end. */
+    fun outlines(data: ByteArray, layer: String): List<Line> = read(data, layer, POLYGON)
+
+    private fun read(data: ByteArray, layer: String, shape: Int): List<Line> {
         val tile = Pb(data, 0, data.size)
         val out = mutableListOf<Line>()
         while (tile.more()) {
             val (field, wire) = tile.tag()
-            if (field == 3 && wire == 2) readLayer(tile.sub(), layer, out) else tile.skip(wire)
+            if (field == 3 && wire == 2) readLayer(tile.sub(), layer, shape, out) else tile.skip(wire)
         }
         return out
     }
 
-    private fun readLayer(pb: Pb, wanted: String, out: MutableList<Line>) {
+    private fun readLayer(pb: Pb, wanted: String, shape: Int, out: MutableList<Line>) {
         var name = ""
         var extent = 4096
         val keys = mutableListOf<String>()
@@ -52,7 +59,7 @@ object VectorTile {
                     else -> f.skip(wire)
                 }
             }
-            if (type != LINESTRING || geometry == null) continue
+            if (type != shape || geometry == null) continue
             var kind = ""
             tags?.let { t ->
                 var i = 0

@@ -487,9 +487,10 @@ class LocationService : Service() {
         val rough = !LocationPointEntity.isSolid(source, fix.accuracyM)
         val placesFix = app.homing.places.Fix(fix.time, fix.latitude, fix.longitude, fix.accuracyM, solid = !rough)
         val atFalseSpot = rough && falseSpots.any { it.contains(placesFix) }
-        // Sudden moves don't count in SOS, walks or live sharing: nothing should be held back then.
+        // Sudden moves don't count in SOS, walks or live sharing: little should be held back then.
         val urgent = sosMode || walkMode || liveMode
-        if (!urgent && driftGuard.check(fix, rough, stillSince, atFalseSpot) == DriftGuard.Verdict.IGNORE) {
+        val contradicted = driftGuard.contradicts(fix, rough, if (urgent) DriftGuard.GPS_WINS_URGENT_MS else DriftGuard.GPS_WINS_MS)
+        if (contradicted || !urgent && driftGuard.check(fix, rough, stillSince, atFalseSpot) == DriftGuard.Verdict.IGNORE) {
             scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_DRIFT) }
             return
         }

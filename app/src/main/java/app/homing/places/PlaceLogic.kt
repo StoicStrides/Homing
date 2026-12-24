@@ -45,6 +45,8 @@ data class Fix(
     val solid: Boolean = accuracyM <= 30f,
     /** Moved by a learned false spot rather than a correction you made for this stretch. */
     val learned: Boolean = false,
+    /** The phone's own measure of speed, when it had one. */
+    val speedMps: Float? = null,
 )
 
 /**
@@ -131,6 +133,10 @@ sealed class TimelineEntry {
         val distanceM: Double,
         /** The way travelled as (latitude, longitude), from the stop before to the stop after. */
         val path: List<Pair<Double, Double>> = emptyList(),
+        /** The readings along the way, between the stops. */
+        val readings: List<Fix> = emptyList(),
+        val fromStop: Boolean = false,
+        val toStop: Boolean = false,
     ) : TimelineEntry()
 }
 
@@ -158,9 +164,11 @@ object Timeline {
         corrections: List<Correction> = emptyList(),
         falseSpots: List<FalseSpot> = emptyList(),
     ): List<TimelineEntry> {
-        val points = removeSpikes(
-            applyFalseSpots(applyCorrections(fixes, corrections), falseSpots)
-                .filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time },
+        val points = Steady.keep(
+            removeSpikes(
+                applyFalseSpots(applyCorrections(fixes, corrections), falseSpots)
+                    .filter { it.accuracyM <= MAX_ACCURACY_M }.sortedBy { it.time },
+            ),
         )
         if (points.isEmpty()) return emptyList()
 
@@ -236,7 +244,8 @@ object Timeline {
                 for (k in from + 1 until to) add(points[k].latitude to points[k].longitude)
                 add(endAt ?: (points[to].latitude to points[to].longitude))
             }
-            entries += TimelineEntry.Journey(points[from].time, points[to].time, distance, path)
+            val between = points.subList(if (startAt == null) from else from + 1, if (endAt == null) to + 1 else to).toList()
+            entries += TimelineEntry.Journey(points[from].time, points[to].time, distance, path, between, startAt != null, endAt != null)
         }
         var cursor = 0
         var lastCentre: Pair<Double, Double>? = null

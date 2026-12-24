@@ -10,7 +10,26 @@ class DriftGuard {
     enum class Verdict { ACCEPT, IGNORE }
 
     private var anchor: Fix? = null
+    private var lastSolid: Fix? = null
     private val ignored = mutableListOf<Fix>()
+
+    /**
+     * A rough estimate that a solid GPS reading moments ago rules out: further off than anyone could have
+     * got since. Taking both would send the marker back and forth between them. [within]: how recent the
+     * GPS reading has to be. Call for every reading, as it also remembers the solid ones.
+     */
+    fun contradicts(fix: Fix, rough: Boolean, within: Long): Boolean {
+        if (!rough) {
+            lastSolid = fix
+            return false
+        }
+        val solid = lastSolid ?: return false
+        val elapsed = fix.time - solid.time
+        if (elapsed !in 0..within) return false
+        val speed = maxOf(WALK_MPS, 1.5 * (solid.speedMps ?: 0f))
+        val reach = solid.accuracyM + minOf(fix.accuracyM, 100f) + 30 + speed * elapsed / 1000
+        return LocationPolicy.distanceM(solid.latitude, solid.longitude, fix.latitude, fix.longitude) > reach
+    }
 
     /**
      * [rough]: not a solid satellite reading. [stillSince]: when the motion sensor last confirmed the
@@ -43,6 +62,11 @@ class DriftGuard {
 
     companion object {
         const val FAR_M = 100.0
+        const val WALK_MPS = 2.2
+
+        /** How long a GPS reading outweighs rough ones; shorter in an SOS, a walk or live sharing. */
+        const val GPS_WINS_MS = 3 * 60_000L
+        const val GPS_WINS_URGENT_MS = 30_000L
         const val OVERRULE_MS = 30 * 60_000L
 
         /** The last accepted reading may be a little older than the moment the sensor was armed. */
