@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import app.homing.data.DatabaseHealth
 import app.homing.R
 import app.homing.data.EventEntity
 import app.homing.data.HomingDatabase
@@ -19,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.hypot
 
 /**
  * Walk me home: live updates every 20 seconds until you arrive or say you're safe. If you stop moving
@@ -30,6 +34,9 @@ object WalkController {
     const val ANSWER_MS = 2 * 60_000L
     private const val MOVED_M = 25.0
 
+    /** How many times its stated error a still phone's position may wander. */
+    private const val WANDER = 2.0
+
     const val START = "walk_start:"
     const val END = "walk_end:"
     const val STILL = "walk_still"
@@ -40,13 +47,19 @@ object WalkController {
     private const val ID_CHECK = 40
     private const val ID_PARTNER = 41
 
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + DatabaseHealth.guard)
 
     /** Where the walker last was when they counted as moving. Kept in memory; a restart just starts afresh. */
-    @Volatile private var anchor: Pair<Double, Double>? = null
+    @Volatile private var anchor: Reading? = null
+
+    /** A position, and how far out it may be. */
+    internal class Reading(val latitude: Double, val longitude: Double, val errorM: Double)
+
+    private val lock = Mutex()
 
     private const val SPOT = "spot:"
     private const val ARRIVED_AT_SPOT_M = 75.0
+    private const val ARRIVED_ERROR_M = 50f
 
     /** A destination that isn't a marked place: a spot picked on the map. */
     fun spotDestination(latitude: Double, longitude: Double) = "$SPOT$latitude,$longitude"
@@ -79,8 +92,10 @@ object WalkController {
 
     fun isWalkEvent(kind: String) = kind.startsWith(START) || kind.startsWith(END) || kind == STILL || kind == OK
 
-    suspend fun start(context: Context, destinationId: String?) {
+    suspend fun start(context: Context, destinationId: String?): Unit = lock.withLock {
         val now = SafetyStore.wholeSecond(System.currentTimeMillis())
+        // Pressed twice: it's already on.
+        SafetyStore.get(context).let { if (it.walkActive && it.walkDestinationId == destinationId.orEmpty()) return@withLock }
         anchor = null
         SafetyStore.update(context) {
             it.copy(walkActive = true, walkStartedAt = now, walkDestinationId = destinationId.orEmpty(), walkLastMoveAt = now, walkCheckAskedAt = 0)
@@ -101,23 +116,33 @@ object WalkController {
         LocationService.kickLink()
     }
 
-    /** A new position during the walk: moving at least 25 m counts as moving; reaching a spot destination ends it. */
-    suspend fun onMyFix(context: Context, point: LocationPointEntity) {
+    /**
+     * A new position during the walk; reaching a spot destination ends it. It only counts as moving if it's
+     * further away than poor readings wander on their own ([errorM] is the reading's own stated error, before
+     * smoothing). Once "Are you OK?" is showing, only an answer counts.
+     */
+    suspend fun onMyFix(context: Context, point: LocationPointEntity, errorM: Float = point.accuracyM, now: Long = System.currentTimeMillis()) {
         spot(SafetyStore.get(context).walkDestinationId)?.let { (lat, lon) ->
-            if (point.accuracyM <= 100 && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
+            // A poor reading could land there from a street away, and "arrived safely" has to be true.
+            if (errorM <= ARRIVED_ERROR_M && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
                 end(context, arrived = true)
                 return
             }
         }
         val last = anchor
-        if (last == null || LocationPolicy.distanceM(last.first, last.second, point.latitude, point.longitude) >= MOVED_M) {
-            anchor = point.latitude to point.longitude
-            val wasAsking = SafetyStore.get(context).walkCheckAskedAt != 0L
-            SafetyStore.update(context) { it.copy(walkLastMoveAt = point.time) }
-            // Moving again while being asked counts as an answer.
-            if (wasAsking && last != null) imOk(context)
+        val here = Reading(point.latitude, point.longitude, errorM.toDouble())
+        if (last == null || moved(last, here)) {
+            anchor = here
+            SafetyStore.update(context) { if (it.walkCheckAskedAt == 0L) it.copy(walkLastMoveAt = now) else it }
+        } else if (here.errorM < last.errorM) {
+            // The same spot, known better.
+            anchor = here
         }
     }
+
+    /** Whether [b] is really somewhere else than [a], given how far out each reading may be. */
+    internal fun moved(a: Reading, b: Reading): Boolean =
+        LocationPolicy.distanceM(a.latitude, a.longitude, b.latitude, b.longitude) >= maxOf(MOVED_M, WANDER * hypot(a.errorM, b.errorM))
 
     /** Arrived at a marked place: ends the walk if it's the destination. */
     suspend fun onArrived(context: Context, placeId: String) {
@@ -127,7 +152,10 @@ object WalkController {
 
     /** Every 30 seconds while the location service runs. */
     suspend fun tick(context: Context, now: Long = System.currentTimeMillis()) {
-        val state = SafetyStore.get(context)
+        // Times still to come were saved before the phone's clock was put back: count from now.
+        val state = SafetyStore.update(context) {
+            if (!it.walkActive) it else it.copy(walkLastMoveAt = minOf(it.walkLastMoveAt, now), walkCheckAskedAt = minOf(it.walkCheckAskedAt, now))
+        }
         if (!state.walkActive) return
         when (decide(now, state.walkLastMoveAt, state.walkCheckAskedAt)) {
             Step.ASK -> {
@@ -137,11 +165,15 @@ object WalkController {
                 askAreYouOk(context)
             }
             Step.SOS -> {
-                SafetyStore.update(context) { it.copy(walkActive = false, walkCheckAskedAt = 0) }
-                cancelCheck(context)
+                // The walk only ends once the SOS is running; until then, it's tried again.
                 SosController.start(context, silent = false)
+                if (SafetyStore.get(context).sosActive) {
+                    SafetyStore.update(context) { it.copy(walkActive = false, walkCheckAskedAt = 0) }
+                    cancelCheck(context)
+                }
             }
-            Step.WAIT -> Unit
+            // Buzzes again every 30 seconds while waiting for an answer.
+            Step.WAIT -> if (state.walkCheckAskedAt != 0L) askAreYouOk(context)
         }
     }
 

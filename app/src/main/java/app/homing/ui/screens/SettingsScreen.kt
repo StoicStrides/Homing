@@ -195,7 +195,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmUnpair = false },
             title = { Text("Unpair from ${partner.displayName}?") },
-            text = { Text("You'll need to pair again in person to share locations.") },
+            text = { Text("You'll need to pair again in person. Your places, items and history stay on this phone.") },
             confirmButton = { TextButton({ confirmUnpair = false; onUnpair() }) { Text("Unpair", color = HomingColors.Alert) } },
             dismissButton = { TextButton({ confirmUnpair = false }) { Text("Cancel") } },
             containerColor = HomingColors.SurfaceRaised,
@@ -348,7 +348,7 @@ private fun DiagnosticsCard(summary: DiagnosticsSummary?, status: SharingStatus,
             val gps = when {
                 !status.running -> "Sharing isn't running"
                 status.paused -> "Sharing is paused"
-                !status.gpsEnabled -> "Location is off in phone settings"
+                status.locationOff || !status.gpsEnabled -> "Location is off in phone settings"
                 else -> "GPS now: ${status.satellitesUsed} of ${status.satellitesInView} satellites locked"
             }
             val text = (summary?.asText() ?: "Loading…") + "\n" + gps + "\n\n" + connection

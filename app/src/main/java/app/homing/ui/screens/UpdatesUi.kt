@@ -63,7 +63,10 @@ internal fun UpdatesCard(partnerName: String) {
                     QuietButton("Get now", { engine.getNow(update.app) }, color = HomingColors.Blush)
                 }
                 Incoming.Stage.WAITING -> Muted("Waiting for $partnerName's phone")
-                Incoming.Stage.FAILED -> Muted(update.problem ?: "Didn't work")
+                Incoming.Stage.FAILED -> {
+                    Muted(update.problem ?: "Didn't work")
+                    QuietButton("Try again", { engine.getNow(update.app) }, color = HomingColors.Blush)
+                }
             }
         }
         state.outgoing.forEach { update ->

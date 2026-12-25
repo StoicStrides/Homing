@@ -13,6 +13,7 @@ import app.homing.data.OutboxEntity
 import app.homing.data.PartnerEntity
 import app.homing.data.PlaceEntity
 import app.homing.data.PresenceEntity
+import app.homing.location.LocationPolicy
 import app.homing.location.LocationService
 import app.homing.safety.SosController
 import app.homing.transport.WireMessage
@@ -87,8 +88,11 @@ object PlaceStore {
         notifyLeave: Boolean,
     ): PlaceEntity {
         require(circles.isNotEmpty())
-        val place = entity(id ?: UUID.randomUUID().toString(), name, circles, System.currentTimeMillis(), notifyArrive, notifyLeave)
-        HomingDatabase.get(context).dao().savePlace(place)
+        val dao = HomingDatabase.get(context).dao()
+        val place = entity(
+            id ?: UUID.randomUUID().toString(), name, circles, nextEdit(id?.let { dao.place(it) }?.updatedAt), notifyArrive, notifyLeave,
+        )
+        dao.savePlace(place)
         share(context, place)
         recheckMe(context)
         return place
@@ -114,14 +118,19 @@ object PlaceStore {
     suspend fun delete(context: Context, id: String) {
         val dao = HomingDatabase.get(context).dao()
         val place = dao.place(id) ?: return
-        val gone = place.copy(deleted = true, updatedAt = System.currentTimeMillis())
+        val gone = place.copy(deleted = true, updatedAt = nextEdit(place.updatedAt))
         dao.savePlace(gone)
         share(context, gone)
         clearPresenceAt(context, id)
     }
 
+    /** When to say an edit was made: now, but always after the version it replaces, whichever phone's clock stamped that. */
+    fun nextEdit(replaced: Long?) = maxOf(System.currentTimeMillis(), (replaced ?: 0) + 1)
+
     /** A place from the partner's phone. The newer edit wins; this phone's alert choices are kept. */
     suspend fun onRemote(context: Context, message: WireMessage.Place) = lock.withLock {
+        val everywhere = message.extraAreas.map { it.latitude to it.longitude } + (message.latitude to message.longitude)
+        if (!everywhere.all { (lat, lon) -> LocationPolicy.onEarth(lat, lon) }) return@withLock
         val dao = HomingDatabase.get(context).dao()
         val local = dao.place(message.placeId)
         if (local != null && !newer(message, local)) return@withLock
@@ -176,7 +185,9 @@ object PlaceStore {
     }
 
     /** The partner arrived somewhere or left (already de-duplicated by the caller). */
-    suspend fun onPartnerEvent(context: Context, kind: String, time: Long) {
+    suspend fun onPartnerEvent(context: Context, kind: String, sentAt: Long) {
+        // From a clock that's ahead: now is close enough, and later arrivals won't look older than it.
+        val time = minOf(sentAt, System.currentTimeMillis())
         val dao = HomingDatabase.get(context).dao()
         val prefix = listOf(ARRIVE, LEAVE, AT, AWAY).first { kind.startsWith(it) }
         val placeId = kind.removePrefix(prefix)
@@ -205,13 +216,14 @@ object PlaceStore {
     private suspend fun share(context: Context, place: PlaceEntity) {
         val dao = HomingDatabase.get(context).dao()
         if (dao.partner()?.status != PartnerEntity.STATUS_ACTIVE) return
-        val message = WireMessage.Place(
-            0, place.id, place.name, place.latitude, place.longitude, place.radiusM, place.updatedAt, place.deleted,
-            extraAreas = Circle.decode(place.extraAreas),
-        )
-        dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = message.encode()))
+        dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = toWire(place).encode()))
         LocationService.kickLink()
     }
+
+    fun toWire(place: PlaceEntity) = WireMessage.Place(
+        0, place.id, place.name, place.latitude, place.longitude, place.radiusM, place.updatedAt, place.deleted,
+        extraAreas = Circle.decode(place.extraAreas),
+    )
 
     private fun notify(context: Context, title: String) {
         val manager = context.getSystemService(NotificationManager::class.java)

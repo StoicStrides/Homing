@@ -34,7 +34,8 @@ object LostContact {
     suspend fun check(context: Context, thisPhoneOffline: Boolean, now: Long = System.currentTimeMillis()) {
         val dao = HomingDatabase.get(context).dao()
         val partner = dao.partner()?.takeIf { it.status == PartnerEntity.STATUS_ACTIVE } ?: return
-        val state = SafetyStore.get(context)
+        // Heard from "in the future": this phone's clock was wrong then. Count from now instead.
+        val state = SafetyStore.update(context) { if (it.partnerLastHeardAt > now + 60_000) it.copy(partnerLastHeardAt = now) else it }
         val paused = dao.latestEventOfTypes(listOf("partner_paused", "partner_resumed"))?.type == "partner_paused"
         // During the partner's SOS or walk, a shorter silence is worth an alert.
         val urgent = state.partnerSosActive || state.partnerWalkActive
@@ -60,7 +61,7 @@ object LastGasp {
     const val REPEAT_MS = 6 * 60 * 60_000L
 
     fun shouldSendForBattery(percent: Int, charging: Boolean, lastSentAt: Long, now: Long) =
-        percent in 1..BATTERY_PERCENT && !charging && now - lastSentAt >= REPEAT_MS
+        percent in 1..BATTERY_PERCENT && !charging && (now - lastSentAt >= REPEAT_MS || lastSentAt > now)
 
     suspend fun send(context: Context) {
         val dao = HomingDatabase.get(context).dao()

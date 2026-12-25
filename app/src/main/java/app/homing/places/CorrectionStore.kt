@@ -32,7 +32,7 @@ object CorrectionStore {
     suspend fun undo(context: Context, owner: String, start: Long, end: Long) {
         val dao = HomingDatabase.get(context).dao()
         dao.correctionsBetween(owner, start, end + 1).forEach {
-            val gone = it.copy(deleted = true, updatedAt = System.currentTimeMillis())
+            val gone = it.copy(deleted = true, updatedAt = PlaceStore.nextEdit(it.updatedAt))
             dao.saveCorrection(gone)
             share(context, gone)
         }
@@ -79,12 +79,13 @@ object CorrectionStore {
     private suspend fun share(context: Context, c: CorrectionEntity) {
         val dao = HomingDatabase.get(context).dao()
         if (dao.partner()?.status != PartnerEntity.STATUS_ACTIVE) return
-        val message = WireMessage.Correction(
-            0, c.id, c.start, c.end, c.placeId.orEmpty(), c.updatedAt, c.deleted,
-            senderTimeline = c.owner == LocationPointEntity.OWNER_ME,
-            spotLat = c.spotLat ?: Double.NaN, spotLon = c.spotLon ?: Double.NaN,
-        )
-        dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = message.encode()))
+        dao.addOutbox(OutboxEntity(createdAt = System.currentTimeMillis(), body = toWire(c).encode()))
         LocationService.kickLink()
     }
+
+    fun toWire(c: CorrectionEntity) = WireMessage.Correction(
+        0, c.id, c.start, c.end, c.placeId.orEmpty(), c.updatedAt, c.deleted,
+        senderTimeline = c.owner == LocationPointEntity.OWNER_ME,
+        spotLat = c.spotLat ?: Double.NaN, spotLon = c.spotLon ?: Double.NaN,
+    )
 }

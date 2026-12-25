@@ -11,11 +11,13 @@ import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
+import app.homing.data.DatabaseHealth
 import app.homing.crypto.Identity
 import app.homing.data.HomingDatabase
 import app.homing.data.PartnerEntity
 import app.homing.data.SafetyStore
 import app.homing.data.SmsKeysEntity
+import app.homing.data.hex
 import app.homing.safety.PartnerAlerts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +38,10 @@ import kotlinx.coroutines.sync.withLock
 object SmsLink {
     const val PORT: Short = 7319
     private val keysLock = Mutex()
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Keys moved on but not saved (storage full). Used until they can be, so no key is used twice. */
+    private val unsaved = HashMap<String, SmsKeysEntity>()
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + DatabaseHealth.guard)
 
     fun canSend(context: Context) =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING) &&
@@ -59,7 +64,7 @@ object SmsLink {
         val packet = keysLock.withLock {
             val keys = keys(context) ?: return record(context, "Not sent: keys unavailable")
             val (packet, next) = SmsCrypto.seal(SmsChain(keys.sendCounter, keys.sendKey), payload)
-            dao.saveSmsKeys(SmsKeysEntity(sendCounter = next.counter, sendKey = next.key, receiveCounter = keys.receiveCounter, receiveKey = keys.receiveKey))
+            saveKeys(context, SmsKeysEntity(keys.partner, sendCounter = next.counter, sendKey = next.key, receiveCounter = keys.receiveCounter, receiveKey = keys.receiveKey))
             packet
         }
         val sent = PendingIntent.getBroadcast(
@@ -84,27 +89,52 @@ object SmsLink {
     suspend fun open(context: Context, packet: ByteArray): SmsPayload? = keysLock.withLock {
         val keys = keys(context) ?: return null
         val (payload, next) = SmsCrypto.open(SmsChain(keys.receiveCounter, keys.receiveKey), packet) ?: return null
-        HomingDatabase.get(context).dao().saveSmsKeys(
-            SmsKeysEntity(sendCounter = keys.sendCounter, sendKey = keys.sendKey, receiveCounter = next.counter, receiveKey = next.key),
-        )
+        saveKeys(context, SmsKeysEntity(keys.partner, sendCounter = keys.sendCounter, sendKey = keys.sendKey, receiveCounter = next.counter, receiveKey = next.key))
         payload
     }
 
-    /** The stored ratchet, or the starting one worked out from the pairing keys. */
+    private const val CATCH_UP = "texts_at:"
+    private const val MAX_CATCH_UP = 10_000L
+
+    fun isCatchUp(kind: String) = kind.startsWith(CATCH_UP)
+
+    /**
+     * What to tell the partner's phone (over the internet) about how many of its texts have arrived. If it
+     * has started counting again from less, its next texts would look like repeats and be refused.
+     */
+    suspend fun catchUpKind(context: Context): String? = keysLock.withLock { keys(context)?.let { CATCH_UP + it.receiveCounter } }
+
+    /** The partner's phone has had more texts from this one than this one remembers sending: carries on from there. */
+    suspend fun onCatchUp(context: Context, kind: String) = keysLock.withLock {
+        val reached = kind.removePrefix(CATCH_UP).toLongOrNull() ?: return@withLock
+        val keys = keys(context) ?: return@withLock
+        if (reached <= keys.sendCounter || reached - keys.sendCounter > MAX_CATCH_UP) return@withLock
+        val next = SmsCrypto.skipTo(SmsChain(keys.sendCounter, keys.sendKey), reached)
+        saveKeys(context, SmsKeysEntity(keys.partner, sendCounter = next.counter, sendKey = next.key, receiveCounter = keys.receiveCounter, receiveKey = keys.receiveKey))
+    }
+
+    private suspend fun saveKeys(context: Context, keys: SmsKeysEntity) {
+        unsaved[keys.partner] = keys
+        runCatching { HomingDatabase.get(context).dao().saveSmsKeys(keys) }.onSuccess { unsaved -= keys.partner }
+    }
+
+    /** The stored ratchet for this partner's phone, or the starting one worked out from the pairing keys. */
     private suspend fun keys(context: Context): SmsKeysEntity? {
         val dao = HomingDatabase.get(context).dao()
-        dao.smsKeys()?.let { return it }
-        val me = dao.identity() ?: return null
         val partner = dao.partner() ?: return null
+        val id = partner.x25519Public.hex()
+        unsaved[id]?.let { return it }
+        dao.smsKeys(id)?.let { return it }
+        val me = dao.identity() ?: return null
         val identity = Identity(me.x25519Private, me.ed25519Private)
         val (send, receive) = SmsCrypto.initialChains(identity.x25519Private, identity.x25519Public, partner.x25519Public)
-        return SmsKeysEntity(sendCounter = send.counter, sendKey = send.key, receiveCounter = receive.counter, receiveKey = receive.key)
-            .also { dao.saveSmsKeys(it) }
+        return SmsKeysEntity(id, sendCounter = send.counter, sendKey = send.key, receiveCounter = receive.counter, receiveKey = receive.key)
+            .also { saveKeys(context, it) }
     }
 
     internal suspend fun record(context: Context, result: String, ok: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
-        SafetyStore.update(context) { it.copy(lastTextResult = result, lastTextAt = now) }
+        runCatching { SafetyStore.update(context) { it.copy(lastTextResult = result, lastTextAt = now) } }
         return ok
     }
 
@@ -113,7 +143,7 @@ object SmsLink {
         SmsPayload.Kind.SOS_END -> "SOS-ended text"
         SmsPayload.Kind.DURESS -> "alert text"
         SmsPayload.Kind.LAST_GASP -> "low-battery text"
-        SmsPayload.Kind.ACK -> "receipt"
+        SmsPayload.Kind.ACK, SmsPayload.Kind.ACK_MUTED -> "receipt"
         SmsPayload.Kind.TEST -> "test text"
         SmsPayload.Kind.WIPE -> "erase request"
     }

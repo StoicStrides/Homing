@@ -1,5 +1,6 @@
 package app.homing.transport
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -8,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -24,8 +26,14 @@ interface PeerStore {
     /** The partner confirmed these outbox rows arrived. */
     suspend fun acknowledge(ids: List<Long>)
 
-    /** Records a partner message id. Returns false if it was already received (a resend). */
-    suspend fun firstTimeReceived(remoteId: Long): Boolean
+    /** What shouldn't wait behind a long backlog above [afterId]: an SOS and the latest position. */
+    suspend fun urgentAfter(afterId: Long): List<Pair<Long, ByteArray>> = emptyList()
+
+    /** Whether a partner message id has already been handled (this is a resend). */
+    suspend fun received(remoteId: Long): Boolean
+
+    /** Records a partner message id, once it's been handled. */
+    suspend fun markReceived(remoteId: Long)
 
     suspend fun onLocation(message: WireMessage.Location)
     suspend fun onEvent(message: WireMessage.Event)
@@ -85,6 +93,7 @@ class PeerLink(
     private val via: String,
     private val clock: () -> Long = System::currentTimeMillis,
     private val bulk: BulkPeer? = null,
+    private val maxBackoffMs: Long = MAX_BACKOFF_MS,
 ) {
     private val _status = MutableStateFlow(LinkStatus())
     val status: StateFlow<LinkStatus> = _status.asStateFlow()
@@ -115,7 +124,7 @@ class PeerLink(
         loop?.cancel()
         loop = null
         scope.launch { lock.withLock { current?.close(); current = null } }
-        _status.value = _status.value.copy(state = LinkStatus.State.STOPPED)
+        _status.update { it.copy(state = LinkStatus.State.STOPPED) }
     }
 
     /**
@@ -138,9 +147,19 @@ class PeerLink(
         wake.trySend(Unit)
     }
 
-    /** A connection arrived from the partner (through the local onion service or another route). */
+    /** Incoming connections that haven't proved who they are yet, oldest first. */
+    private val unproven = ArrayDeque<Conn>()
+
+    /**
+     * A connection arrived from the partner (through the local onion service or another route). Anyone who
+     * knows the address can open one and say nothing, so only a few may wait: the oldest makes room.
+     */
     fun onIncoming(socket: Conn) {
-        _status.value = _status.value.copy(incoming = _status.value.incoming + 1)
+        synchronized(unproven) {
+            unproven.addLast(socket)
+            if (unproven.size > MAX_UNPROVEN) unproven.removeFirst() else null
+        }?.let { runCatching { it.close() } }
+        _status.update { it.copy(incoming = it.incoming + 1) }
         scope.launch(Dispatchers.IO) { runSession(socket, initiatedByMe = false) }
     }
 
@@ -151,29 +170,32 @@ class PeerLink(
                 withTimeoutOrNull(keepaliveMs) { wake.receive() }
                 continue
             }
-            _status.value = _status.value.copy(
+            _status.update { it.copy(
                 state = LinkStatus.State.CONNECTING,
-                attempts = _status.value.attempts + 1,
+                attempts = it.attempts + 1,
                 lastAttemptAt = clock(),
-            )
+            ) }
             val socket = try {
                 connector()
             } catch (e: Exception) {
-                _status.value = _status.value.copy(lastError = "Connect: ${describe(e)}")
+                _status.update { it.copy(lastError = "Connect: ${describe(e)}") }
                 null
             }
-            if (socket != null) {
+            val began = clock()
+            if (socket != null && runSession(socket, initiatedByMe = true)) {
                 backoffMs = INITIAL_BACKOFF_MS
-                runSession(socket, initiatedByMe = true)
+                // Dropped as soon as it was made: don't hammer.
+                if (current == null && clock() - began < QUICK_DROP_MS) delay(QUICK_DROP_WAIT_MS)
             } else {
-                if (current == null) _status.value = _status.value.copy(state = LinkStatus.State.WAITING)
+                if (current == null) _status.update { it.copy(state = LinkStatus.State.WAITING) }
                 withTimeoutOrNull(backoffMs) { wake.receive() }
-                backoffMs = (backoffMs * 2).coerceAtMost(if (urgent) INITIAL_BACKOFF_MS else MAX_BACKOFF_MS)
+                backoffMs = (backoffMs * 2).coerceAtMost(if (urgent) INITIAL_BACKOFF_MS else maxBackoffMs)
             }
         }
     }
 
-    private suspend fun runSession(socket: Conn, initiatedByMe: Boolean) {
+    /** Returns whether the other end proved to be the partner's phone; if not, there's no point rushing back. */
+    private suspend fun runSession(socket: Conn, initiatedByMe: Boolean): Boolean {
         val active = try {
             socket.setReadTimeout(HANDSHAKE_TIMEOUT_MS)
             val session = runInterruptible(Dispatchers.IO) {
@@ -184,11 +206,13 @@ class PeerLink(
             Active(socket, session, if (initiatedByMe) myPublic else partnerPublic)
         } catch (e: Exception) {
             runCatching { socket.close() }
-            _status.value = _status.value.copy(
-                handshakeFailures = _status.value.handshakeFailures + 1,
+            _status.update { it.copy(
+                handshakeFailures = it.handshakeFailures + 1,
                 lastError = (if (initiatedByMe) "Handshake out: " else "Handshake in: ") + describe(e),
-            )
-            return
+            ) }
+            return false
+        } finally {
+            synchronized(unproven) { unproven.remove(socket) }
         }
 
         val keep = lock.withLock {
@@ -203,10 +227,10 @@ class PeerLink(
         }
         if (!keep) {
             active.close()
-            return
+            return true
         }
         heard()
-        _status.value = _status.value.copy(state = LinkStatus.State.CONNECTED, via = via)
+        _status.update { it.copy(state = LinkStatus.State.CONNECTED, via = via) }
 
         val sender = scope.launch(Dispatchers.IO) { sendLoop(active) }
         val bulkSend: (WireMessage) -> Unit = active.session::send
@@ -215,26 +239,32 @@ class PeerLink(
             receiveLoop(active)
         } catch (e: Exception) {
             // Connection dropped, timed out, or a message failed to decrypt: start again with a fresh session.
-            _status.value = _status.value.copy(lastError = "Session ended: ${describe(e)}")
+            _status.update { it.copy(lastError = "Session ended: ${describe(e)}") }
         } finally {
             sender.cancel()
             active.close()
             bulk?.onDisconnected(bulkSend)
             lock.withLock { if (current === active) current = null }
             if (current == null && _status.value.state != LinkStatus.State.STOPPED) {
-                _status.value = _status.value.copy(state = LinkStatus.State.WAITING)
+                _status.update { it.copy(state = LinkStatus.State.WAITING) }
             }
             wake.trySend(Unit)
         }
+        return true
     }
 
     private suspend fun sendLoop(active: Active) {
         var lastSent = 0L
+        val sentEarly = HashSet<Long>()
         try {
             while (!active.closed) {
                 val batch = store.pendingAfter(lastSent, BATCH)
+                // A long backlog: anything urgent goes first, and gets checked for again after every batch.
+                if (batch.size == BATCH) {
+                    store.urgentAfter(lastSent).filter { sentEarly.add(it.first) }.forEach { (id, body) -> sendOne(active, id, body) }
+                }
                 for ((id, body) in batch) {
-                    active.session.send(withId(body, id))
+                    if (!sentEarly.remove(id)) sendOne(active, id, body)
                     lastSent = id
                 }
                 if (batch.size < BATCH) {
@@ -242,7 +272,7 @@ class PeerLink(
                     if (woke == null) active.session.send(WireMessage.Ping)
                     // Nothing back for too long: the route through Tor has probably gone. Start a fresh one.
                     if (clock() - active.lastHeard > silenceLimitMs) {
-                        _status.value = _status.value.copy(lastError = "No reply for ${silenceLimitMs / 1000} s; reconnecting")
+                        _status.update { it.copy(lastError = "No reply for ${silenceLimitMs / 1000} s; reconnecting") }
                         active.close()
                     }
                 }
@@ -252,36 +282,51 @@ class PeerLink(
         }
     }
 
+    private fun sendOne(active: Active, id: Long, body: ByteArray) {
+        // Written by an older version and no longer readable: left out, so it can't hold up the rest.
+        val message = runCatching { withId(body, id) }.getOrNull() ?: return
+        active.session.send(message)
+    }
+
+    /**
+     * Handles a message, then records it, then confirms it, in that order: if this phone stops half way,
+     * the message is sent again. One that can't be handled isn't confirmed, and doesn't hold up the rest.
+     */
+    private suspend fun take(active: Active, id: Long, tries: Int = 1, handle: suspend () -> Unit) {
+        try {
+            if (!store.received(id)) {
+                for (attempt in 1..tries) {
+                    try {
+                        handle()
+                        break
+                    } catch (e: Exception) {
+                        if (e is CancellationException || attempt == tries) throw e
+                        delay(500)
+                    }
+                }
+                store.markReceived(id)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _status.update { it.copy(lastError = "Handling: ${describe(e)}") }
+            return
+        }
+        active.session.send(WireMessage.Ack(listOf(id)))
+    }
+
     private suspend fun receiveLoop(active: Active) {
         while (!active.closed) {
             val message = runInterruptible(Dispatchers.IO) { active.session.receive() }
             active.lastHeard = clock()
             heard()
             when (message) {
-                is WireMessage.Location -> {
-                    if (store.firstTimeReceived(message.id)) store.onLocation(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
-                is WireMessage.Event -> {
-                    if (store.firstTimeReceived(message.id)) store.onEvent(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
-                is WireMessage.Place -> {
-                    if (store.firstTimeReceived(message.id)) store.onPlace(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
-                is WireMessage.Picture -> {
-                    if (store.firstTimeReceived(message.id)) store.onPicture(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
-                is WireMessage.Item -> {
-                    if (store.firstTimeReceived(message.id)) store.onItem(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
-                is WireMessage.Correction -> {
-                    if (store.firstTimeReceived(message.id)) store.onCorrection(message)
-                    active.session.send(WireMessage.Ack(listOf(message.id)))
-                }
+                is WireMessage.Location -> take(active, message.id) { store.onLocation(message) }
+                is WireMessage.Event -> take(active, message.id, tries = 3) { store.onEvent(message) }
+                is WireMessage.Place -> take(active, message.id) { store.onPlace(message) }
+                is WireMessage.Picture -> take(active, message.id) { store.onPicture(message) }
+                is WireMessage.Item -> take(active, message.id) { store.onItem(message) }
+                is WireMessage.Correction -> take(active, message.id) { store.onCorrection(message) }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
                 is WireMessage.AppVersions, is WireMessage.UpdateOffer, is WireMessage.UpdateAsk,
                 is WireMessage.UpdateList, is WireMessage.UpdateChunk,
@@ -294,7 +339,7 @@ class PeerLink(
     }
 
     private fun heard() {
-        _status.value = _status.value.copy(lastContact = clock())
+        _status.update { it.copy(lastContact = clock()) }
     }
 
     companion object {
@@ -306,6 +351,9 @@ class PeerLink(
         const val INITIAL_BACKOFF_MS = 15_000L
         const val MAX_BACKOFF_MS = 2 * 60_000L
         private const val BATCH = 50
+        private const val MAX_UNPROVEN = 8
+        private const val QUICK_DROP_MS = 5_000L
+        private const val QUICK_DROP_WAIT_MS = 2_000L
 
         fun describe(e: Throwable): String = (e::class.simpleName ?: "Error") + (e.message?.let { ": ${it.take(120)}" } ?: "")
 

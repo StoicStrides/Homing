@@ -22,18 +22,28 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.PowerManager
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import app.homing.R
+import app.homing.data.DatabaseHealth
 import app.homing.data.DiagnosticEventEntity
+import app.homing.data.EventEntity
+import app.homing.data.SpareSpace
 import app.homing.data.HomingDatabase
 import app.homing.data.OutboxEntity
 import app.homing.transport.DbPeerStore
+import app.homing.transport.EraseStore
 import app.homing.transport.LinkStatus
 import app.homing.transport.OnionKeys
 import app.homing.transport.PeerLink
@@ -41,6 +51,7 @@ import app.homing.transport.TorLink
 import app.homing.transport.WireMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import app.homing.data.LocationPointEntity
@@ -63,6 +74,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** What the location service is doing, for the app's screens. */
 data class SharingStatus(
@@ -75,6 +87,8 @@ data class SharingStatus(
     val satellitesInView: Int = 0,
     val satellitesUsed: Int = 0,
     val preciseLocation: Boolean = true,
+    /** Nothing can be shared: location is off for the phone, not allowed for Homing, or only allowed while it's open. */
+    val locationOff: Boolean = false,
 )
 
 /**
@@ -83,15 +97,28 @@ data class SharingStatus(
  * Fixes are stored in the encrypted database and sent only to the partner's phone, end-to-end encrypted.
  */
 class LocationService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val policy = LocationPolicy()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + DatabaseHealth.handler { stopSelf() })
+    private var policy = LocationPolicy()
     private lateinit var locationManager: LocationManager
     private lateinit var sensorManager: SensorManager
     private var listening = false
     private var lastCleanup = 0L
 
-    private val gpsListener = LocationListener { location -> onGpsFix(location) }
-    private val passiveListener = LocationListener { location -> onPassiveFix(location) }
+    /** Positions saved with a time still to come have been looked for since the service started. */
+    @Volatile private var futureCleared = false
+
+    private val gpsListener = Listener { location -> onGpsFix(location) }
+    private val passiveListener = Listener { location -> onPassiveFix(location) }
+
+    /** Android 10 calls every one of these, and crashes on any that's missing. */
+    private class Listener(private val onFix: (Location) -> Unit) : LocationListener {
+        override fun onLocationChanged(location: Location) = onFix(location)
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) = Unit
+
+        @Deprecated("Only called by Android 10 and older")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    }
     private var lastStoredTime: Long? = null
     private val trackFilter = TrackFilter()
     private val handler = Handler(Looper.getMainLooper())
@@ -101,11 +128,17 @@ class LocationService : Service() {
     private var bestInWindow: Fix? = null
     private val refineTimeout = Runnable { endRefining(keepBest = true) }
 
+    /** Location isn't allowed for this run of the service (see [mayUseLocation]). */
+    private var blocked = false
+
     // Connection to the partner's phone (milestone 3).
     private var torLink: TorLink? = null
     private var peerLink: PeerLink? = null
     private var linkJob: Job? = null
     @Volatile private var partnerReady = false
+
+    /** Connections that only take an erase request to a lost phone that's been replaced. */
+    private var eraseLinks: List<PeerLink> = emptyList()
 
     // SOS (milestone 4): GPS every 10 seconds, shared straight away, even while sharing is paused.
     @Volatile private var sosMode = false
@@ -145,6 +178,7 @@ class LocationService : Service() {
                         }
                     }
                 }
+                LocationManager.MODE_CHANGED_ACTION -> if (_status.value.running) onLocationSwitched()
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
@@ -174,7 +208,7 @@ class LocationService : Service() {
 
     /** When the motion sensor was last armed with the phone still; cleared when it feels movement. */
     @Volatile private var stillSince: Long? = null
-    private val driftGuard = DriftGuard()
+    private var driftGuard = DriftGuard()
 
     /** Spots learned from your corrections where rough readings are wrong (refreshed every 30 seconds). */
     @Volatile private var falseSpots: List<app.homing.places.FalseSpot> = emptyList()
@@ -197,11 +231,15 @@ class LocationService : Service() {
         createChannel(this)
         instance = this
         scope.launch {
-            HomingDatabase.get(this@LocationService).dao().partnerFlow()
-                .map { p -> p?.let { listOf(it.onionAddress, it.x25519Public.toList(), it.displayName, it.status) } }
+            val dao = HomingDatabase.get(this@LocationService).dao()
+            combine(
+                dao.partnerFlow().map { p -> p?.let { listOf(it.onionAddress, it.x25519Public.toList(), it.displayName, it.status) } },
+                dao.erasesWaitingFlow().map { waiting -> waiting.map { it.partner } },
+            ) { partner, erases -> partner to erases }
                 .distinctUntilChanged()
                 .collect { restartLink() }
         }
+        scope.launch { SpareSpace.keep(this@LocationService) }
         scope.launch {
             SafetyStore.flow(this@LocationService)
                 .map { Triple(it.sosActive, it.sosActive && !it.sosSilent, it.walkActive) }
@@ -226,6 +264,7 @@ class LocationService : Service() {
             IntentFilter().apply {
                 addAction(Intent.ACTION_SHUTDOWN)
                 addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(LocationManager.MODE_CHANGED_ACTION)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -238,11 +277,13 @@ class LocationService : Service() {
             falseSpots = app.homing.places.CorrectionStore.falseSpots(this, LocationPointEntity.OWNER_ME, zones)
         }
         val safety = SafetyStore.get(this)
-        if (safety.sosActive && now - safety.lastSosTextAt >= SosController.TEXT_INTERVAL_MS) {
+        SosController.requeue(this)
+        // (A last text "in the future" was sent before the clock was put back.)
+        if (safety.sosActive && (now - safety.lastSosTextAt >= SosController.TEXT_INTERVAL_MS || safety.lastSosTextAt > now)) {
             val link = _link.value
             val linkWorking = link.state == LinkStatus.State.CONNECTED &&
                 link.lastContact?.let { now - it < SosController.TEXT_INTERVAL_MS } == true
-            if (!linkWorking) SosController.textUpdate(this)
+            if (!linkWorking || safety.sosDeliveredAt == 0L) SosController.textUpdate(this)
         }
         LostContact.check(this, thisPhoneOffline = _torState.value != TorLink.State.READY, now = now)
         WalkController.tick(this, now)
@@ -255,18 +296,19 @@ class LocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        // Without location it still runs: an SOS has to get out, and the partner's has to get in.
+        blocked = !mayUseLocation()
+        _status.value = _status.value.copy(locationOff = blocked || !locationManager.isLocationEnabled)
         val paused = when (intent?.action) {
             ACTION_PAUSE -> true
             ACTION_RESUME -> false
             else -> _status.value.paused
         }
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, notification(paused), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-        )
+        if (!goForeground(paused)) {
+            Watchdog.notifyStopped(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         Watchdog.schedule(this)
         when (intent?.action) {
             ACTION_UPDATE_NOW -> updateNow()
@@ -295,10 +337,57 @@ class LocationService : Service() {
         return START_STICKY
     }
 
+    /** Whether Android lets this service read the location: "while using the app" only counts if it was started from the open app. */
+    private fun mayUseLocation() = (hasLocationPermission(this) || hasApproximatePermission(this)) &&
+        (hasBackgroundPermission(this) || appIsOpen() || _status.value.running && !blocked)
+
+    private fun appIsOpen() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    /** Shows the ongoing notification, as Android requires. False if it won't let the service run at all. */
+    private fun goForeground(paused: Boolean): Boolean {
+        val messaging = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+        fun show(type: Int) = runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(paused), type) }.isSuccess
+        if (!blocked) {
+            if (show(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)) return true
+            blocked = true
+            _status.value = _status.value.copy(locationOff = true)
+        }
+        return show(messaging)
+    }
+
+    /** Location was switched on or off for the whole phone. */
+    private fun onLocationSwitched() {
+        _status.value = _status.value.copy(locationOff = blocked || !locationManager.isLocationEnabled)
+        applyPaused(_status.value.paused)
+    }
+
+    /** Says so, here and on the partner's phone, when sharing stops without being paused; and clears it once it's back. */
+    private suspend fun tellIfOff(off: Boolean, paused: Boolean) {
+        val dao = HomingDatabase.get(this).dao()
+        val told = dao.latestEventOfTypes(listOf(EVENT_LOCATION_OFF, EVENT_LOCATION_ON))?.type == EVENT_LOCATION_OFF
+        val now = SafetyStore.wholeSecond(System.currentTimeMillis())
+        if (off && !paused && !told) {
+            if (dao.sharingState()?.enabled != true) return
+            dao.addEvent(EventEntity(type = EVENT_LOCATION_OFF, createdAt = now))
+            Watchdog.notifyStopped(this)
+            SosController.queue(this, PartnerAlerts.KIND_LOCATION_OFF, now)
+            peerLink?.kick()
+        } else if (!off && told) {
+            dao.addEvent(EventEntity(type = EVENT_LOCATION_ON, createdAt = now))
+            Watchdog.clearStopped(this)
+        }
+    }
+
     private fun applyPaused(paused: Boolean) {
         _status.value = _status.value.copy(running = true, paused = paused, mode = policy.mode)
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(paused))
         if (paused && !sosMode && !walkMode) stopUpdates() else restartUpdates()
+        val off = _status.value.locationOff
+        scope.launch {
+            // A moment's grace, for location switched off and straight back on.
+            if (off) delay(10_000)
+            runCatching { tellIfOff(_status.value.locationOff, _status.value.paused) }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -309,7 +398,7 @@ class LocationService : Service() {
             gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER),
             preciseLocation = hasLocationPermission(this),
         )
-        if (!hasLocationPermission(this) && !hasApproximatePermission(this)) return
+        if (blocked || !hasLocationPermission(this) && !hasApproximatePermission(this)) return
         seedFromLastKnown()
         // Positions the phone has already worked out for other apps. Listening costs no battery
         // and sends nothing anywhere; it just means Homing doesn't wait for its own GPS fix indoors.
@@ -400,6 +489,10 @@ class LocationService : Service() {
         FixFilter.bestSeed(candidates, System.currentTimeMillis())?.let { accept(it, LocationPointEntity.SOURCE_SEED, updatePolicy = false) }
     }
 
+    /** Remembered from a while ago, not worked out now. By time since the phone started, so a wrong clock doesn't matter. */
+    private fun stale(location: Location) =
+        SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > FixFilter.WRONG_CLOCK_MS * 1_000_000
+
     private fun toFix(location: Location) = Fix(
         time = location.time,
         latitude = location.latitude,
@@ -413,6 +506,7 @@ class LocationService : Service() {
      * for up to [REFINE_WINDOW_MS], reading every second, and the most accurate reading is kept.
      */
     private fun onGpsFix(location: Location) {
+        if (stale(location)) return
         val fix = toFix(location)
         if (fastMoving) {
             // GPS reads every 2 seconds; one goes out every 4 (travelling) or 8 (walking).
@@ -477,6 +571,7 @@ class LocationService : Service() {
     /** Fixes worked out for other apps. Ignores GPS fixes while Homing's own GPS is running, to avoid duplicates. */
     private fun onPassiveFix(location: Location) {
         if (gpsAvailable && location.provider == LocationManager.GPS_PROVIDER) return
+        if (stale(location)) return
         val fix = toFix(location)
         // Keep where it came from (gps, network, fused…), so rough estimates can be told apart later.
         accept(fix, "${LocationPointEntity.SOURCE_PASSIVE}:${location.provider ?: "unknown"}", FixFilter.affectsPolicy(fix))
@@ -484,6 +579,13 @@ class LocationService : Service() {
 
     private fun accept(fix: Fix, source: String, updatePolicy: Boolean) {
         if (!FixFilter.shouldStore(fix, lastStoredTime)) return
+        if (FixFilter.lastWasFuture(fix, lastStoredTime)) {
+            // The clock was wrong and has been put right: nothing learned from those times holds.
+            trackFilter.reset()
+            driftGuard = DriftGuard()
+            policy = LocationPolicy()
+        }
+        val clockPutRight = FixFilter.lastWasFuture(fix, lastStoredTime)
         val rough = !LocationPointEntity.isSolid(source, fix.accuracyM)
         val placesFix = app.homing.places.Fix(fix.time, fix.latitude, fix.longitude, fix.accuracyM, solid = !rough)
         val atFalseSpot = rough && falseSpots.any { it.contains(placesFix) }
@@ -512,6 +614,12 @@ class LocationService : Service() {
                 longitude = smoothed.longitude, accuracyM = smoothed.accuracyM, speedMps = smoothed.speedMps,
                 batteryPercent = battery, source = source,
             )
+            // Satellites know the time: anything saved as later than this came from a wrong clock.
+            val gps = source == LocationPointEntity.SOURCE_GPS
+            if (gps && (clockPutRight || !futureCleared) && Cleanup.believable(fix.time)) {
+                futureCleared = true
+                dao.deletePointsAfter(LocationPointEntity.OWNER_ME, fix.time + FixFilter.WRONG_CLOCK_MS)
+            }
             dao.addPoint(point)
             if (manualUpdate) {
                 manualUpdate = false
@@ -530,19 +638,15 @@ class LocationService : Service() {
                 )
                 peerLink?.kick()
             }
-            if (walkMode) runCatching { WalkController.onMyFix(this@LocationService, point) }
+            if (walkMode) runCatching { WalkController.onMyFix(this@LocationService, point, errorM = fix.accuracyM) }
             // Arrived at or left a marked place? (Sent after the position, so it arrives in that order.)
             runCatching { PlaceStore.onMyFix(this@LocationService, point) }
             val now = System.currentTimeMillis()
-            if (now - lastCleanup > 60 * 60_000L) {
+            if (abs(now - lastCleanup) > 60 * 60_000L) {
                 lastCleanup = now
-                val days = dao.sharingState()?.historyDays ?: 30
-                dao.deletePointsBefore(now - days * 24L * 60 * 60_000L)
-                dao.deleteDiagnosticsBefore(now - 7 * 24L * 60 * 60_000L)
-                dao.deleteOutboxBefore(now - days * 24L * 60 * 60_000L)
-                dao.deleteReceivedBefore(now - days * 24L * 60 * 60_000L)
-                dao.deleteEventsBefore(now - days * 24L * 60 * 60_000L)
-                dao.deleteCorrectionsBefore(now - days * 24L * 60 * 60_000L, now - 365L * 24 * 60 * 60_000L)
+                val autoClock = Settings.Global.getInt(contentResolver, Settings.Global.AUTO_TIME, 0) == 1
+                Cleanup.trueTime(if (gps) fix.time else null, now, autoClock)?.let { Cleanup.run(dao, it) }
+                if (!sosMode) SpareSpace.keep(this@LocationService)
             }
         }
         if (modeChanged) restartUpdates()
@@ -558,58 +662,88 @@ class LocationService : Service() {
 
     /** (Re)connects to the partner's phone whenever the pairing changes. */
     private suspend fun restartLink() {
-        linkJob?.cancel()
-        peerLink?.stop()
-        torLink?.stop()
+        stopLinks()
         peerLink = null
         torLink = null
         val dao = HomingDatabase.get(this).dao()
         val partner = dao.partner()
         val me = dao.identity()
         partnerReady = partner != null && partner.status == app.homing.data.PartnerEntity.STATUS_ACTIVE
-        if (partner == null || me == null || OnionKeys.parse(partner.onionAddress) == null) {
+        val erases = dao.erasesWaiting()
+        val reachable = partner != null && OnionKeys.parse(partner.onionAddress) != null
+        if (me == null || !reachable && erases.isEmpty()) {
             _link.value = LinkStatus(LinkStatus.State.STOPPED)
             _torState.value = TorLink.State.OFF
             return
         }
         val seed = me.onionSeed ?: OnionKeys.generate().seed.also { dao.setOnionSeed(it) }
         val identity = app.homing.crypto.Identity(me.x25519Private, me.ed25519Private)
-        lateinit var peer: PeerLink
-        val tor = TorLink(this, OnionKeys(seed)) { socket -> peer.onIncoming(socket) }
-        peer = PeerLink(
-            scope = scope,
-            myPrivate = identity.x25519Private,
-            myPublic = identity.x25519Public,
-            partnerPublic = partner.x25519Public,
-            connector = { tor.connect(partner.onionAddress) },
-            store = DbPeerStore(this, dao),
-            via = "Tor",
-            bulk = if (partnerReady) app.homing.updates.Updates.engine(this) else null,
-        )
+        var peer: PeerLink? = null
+        val tor = TorLink(this, OnionKeys(seed)) { socket -> peer?.onIncoming(socket) ?: runCatching { socket.close() } }
+        if (partner != null && reachable) {
+            peer = PeerLink(
+                scope = scope,
+                myPrivate = identity.x25519Private,
+                myPublic = identity.x25519Public,
+                partnerPublic = partner.x25519Public,
+                connector = { tor.connect(partner.onionAddress) },
+                store = DbPeerStore(this, dao),
+                via = "Tor",
+                bulk = if (partnerReady) app.homing.updates.Updates.engine(this) else null,
+            )
+            peer.urgent = sosMode || walkMode || liveMode || watchMode
+            _addresses.value = OnionKeys(seed).address.take(6) to partner.onionAddress.take(6)
+        }
+        eraseLinks = erases.map { lost ->
+            PeerLink(
+                scope = scope,
+                myPrivate = identity.x25519Private,
+                myPublic = identity.x25519Public,
+                partnerPublic = lost.x25519Public,
+                connector = { tor.connect(lost.onionAddress) },
+                store = EraseStore(this, scope, lost) { dao.eraseDelivered(it) },
+                via = "Tor",
+                maxBackoffMs = ERASE_RETRY_MS,
+            )
+        }
         torLink = tor
         peerLink = peer
-        peer.urgent = sosMode || walkMode || liveMode || watchMode
-        _addresses.value = OnionKeys(seed).address.take(6) to partner.onionAddress.take(6)
+        if (partnerReady) {
+            // Says how many emergency texts have arrived, so both phones count them alike (see SmsLink).
+            runCatching { app.homing.transport.SmsLink.catchUpKind(this)?.let { queueEvent(it) } }
+        }
         linkJob = scope.launch {
             launch { tor.state.collect { _torState.value = it } }
             launch { tor.detail.collect { _torDetail.value = it } }
             launch { tor.selfTest.collect { _selfTest.value = it } }
-            launch {
-                peer.status.collect { status ->
-                    _link.value = status
-                    val heard = status.lastContact ?: return@collect
-                    if (heard - lastHeardSaved >= 60_000) {
-                        lastHeardSaved = heard
-                        PartnerAlerts.heard(this@LocationService, heard)
+            if (peer == null) _link.value = LinkStatus(LinkStatus.State.STOPPED)
+            peer?.let { p ->
+                launch {
+                    p.status.collect { status ->
+                        _link.value = status
+                        val heard = status.lastContact ?: return@collect
+                        if (heard - lastHeardSaved >= 60_000 || heard < lastHeardSaved) {
+                            lastHeardSaved = heard
+                            PartnerAlerts.heard(this@LocationService, heard)
+                        }
                     }
                 }
             }
             while (!tor.start()) delay(60_000)
-            peer.start()
+            peer?.start()
+            eraseLinks.forEach { it.start() }
             // Give the new onion service a few minutes to publish, then check it can be reached.
             delay(3 * 60_000L)
             tor.runSelfTest()
         }
+    }
+
+    private fun stopLinks() {
+        linkJob?.cancel()
+        peerLink?.stop()
+        eraseLinks.forEach { it.stop() }
+        eraseLinks = emptyList()
+        torLink?.stop()
     }
 
     private suspend fun logEvent(kind: String) {
@@ -657,6 +791,7 @@ class LocationService : Service() {
                     walkMode -> "Walk me is on"
                     liveMode -> "Sharing live"
                     paused -> "Location sharing paused"
+                    _status.value.locationOff -> "Location is off"
                     else -> "Sharing your location"
                 },
             )
@@ -664,6 +799,7 @@ class LocationService : Service() {
                 when {
                     walkMode -> "Every 20 s · tap to end"
                     liveMode -> "Every 10 s for a few minutes"
+                    !paused && _status.value.locationOff -> "Tap to share again"
                     else -> null
                 },
             )
@@ -679,9 +815,7 @@ class LocationService : Service() {
     override fun onDestroy() {
         instance = null
         runCatching { unregisterReceiver(powerReceiver) }
-        linkJob?.cancel()
-        peerLink?.stop()
-        torLink?.stop()
+        stopLinks()
         _link.value = LinkStatus()
         _torState.value = TorLink.State.OFF
         stopUpdates()
@@ -784,6 +918,13 @@ class LocationService : Service() {
         /** First characters of this phone's onion address and the partner's, to compare across the two phones. */
         private val _addresses = MutableStateFlow<Pair<String, String>?>(null)
         val addresses: StateFlow<Pair<String, String>?> = _addresses.asStateFlow()
+
+        /** This phone's own record of whether sharing has stopped by itself (see [tellIfOff]). */
+        const val EVENT_LOCATION_OFF = "location_off"
+        const val EVENT_LOCATION_ON = "location_on"
+
+        /** How often, at most, to try a lost phone that has an erase request waiting. */
+        private const val ERASE_RETRY_MS = 15 * 60_000L
 
         const val EVENT_KIND_PAUSED = "paused"
         const val EVENT_KIND_RESUMED = "resumed"

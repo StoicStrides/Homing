@@ -37,6 +37,11 @@ object Reliability {
         }
         if (!context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
             add(Issue("Notifications are off", "Needed for SOS alerts", Fix.APP_INFO))
+        } else if (!PartnerAlerts.canAlert(context)) {
+            add(Issue("Partner SOS alerts are off", "App info → Notifications → Partner SOS", Fix.APP_INFO))
+        }
+        if (app.homing.data.SpareSpace.low(context)) {
+            add(Issue("Storage is almost full", "Free up some space", Fix.NONE))
         }
     }
 

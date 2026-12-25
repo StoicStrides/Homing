@@ -48,6 +48,9 @@ data class SmsPayload(
 
         /** Erase Homing on the receiving phone: the partner marked it lost or stolen. */
         WIPE(8),
+
+        /** Confirms an SOS arrived on a phone whose notifications are off, so no alarm showed. */
+        ACK_MUTED(9),
         ;
 
         companion object {
@@ -150,6 +153,13 @@ object SmsCrypto {
         }.getOrNull() ?: return null
         val message = SmsPayload.decode(plain) ?: return null
         return message to SmsChain(counter + 1, nextChainKey(key))
+    }
+
+    /** Moves [chain] on to message number [counter], leaving the keys in between unused. */
+    fun skipTo(chain: SmsChain, counter: Long): SmsChain {
+        var key = chain.key
+        repeat((counter - chain.counter).toInt()) { key = nextChainKey(key) }
+        return SmsChain(counter, key)
     }
 
     /** As normal text: "Homing:" then the packet in URL-safe base64 (62 characters in all). */

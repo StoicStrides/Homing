@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import app.homing.data.DatabaseHealth
 import app.homing.R
 import app.homing.data.HomingDatabase
 import app.homing.data.ItemEntity
@@ -14,7 +15,9 @@ import app.homing.data.LocationPointEntity
 import app.homing.data.OutboxEntity
 import app.homing.data.PartnerEntity
 import app.homing.data.PictureEntity
+import app.homing.location.LocationPolicy
 import app.homing.location.LocationService
+import app.homing.places.PlaceStore
 import app.homing.transport.WireMessage
 import app.homing.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +42,7 @@ object ItemStore {
     val suggestedEmoji = listOf("🔑", "👛", "🎒", "💻", "📱", "🎧", "👓", "☂️", "🚲", "🚗", "💊", "🐶")
 
     private val lock = Mutex()
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + DatabaseHealth.guard)
 
     fun itemKey(id: String) = "item:$id"
 
@@ -65,8 +68,10 @@ object ItemStore {
 
     /** Adds or edits an item and shares it. */
     suspend fun save(context: Context, item: ItemEntity): ItemEntity {
-        val saved = item.copy(id = item.id.ifEmpty { UUID.randomUUID().toString() }, name = item.name.trim().take(30).ifEmpty { "Item" }, updatedAt = System.currentTimeMillis())
-        HomingDatabase.get(context).dao().saveItem(saved)
+        val dao = HomingDatabase.get(context).dao()
+        val edit = PlaceStore.nextEdit(maxOf(item.updatedAt, dao.item(item.id)?.updatedAt ?: 0))
+        val saved = item.copy(id = item.id.ifEmpty { UUID.randomUUID().toString() }, name = item.name.trim().take(30).ifEmpty { "Item" }, updatedAt = edit)
+        dao.saveItem(saved)
         share(context, saved)
         return saved
     }
@@ -101,11 +106,12 @@ object ItemStore {
     /** Sets or removes ([image] null) a picture: [AVATAR_ME] or [itemKey]. */
     suspend fun setPicture(context: Context, key: String, image: ByteArray?) {
         val dao = HomingDatabase.get(context).dao()
-        val now = System.currentTimeMillis()
+        val now = PlaceStore.nextEdit(dao.picture(key)?.updatedAt)
         if (image == null) dao.deletePicture(key) else dao.savePicture(PictureEntity(key, image, now))
-        val wireKey = if (key == AVATAR_ME) WIRE_AVATAR else key
-        queue(context, WireMessage.Picture(0, wireKey, now, image ?: ByteArray(0)))
+        queue(context, toWire(key, now, image ?: ByteArray(0)))
     }
+
+    fun toWire(key: String, updatedAt: Long, image: ByteArray) = WireMessage.Picture(0, if (key == AVATAR_ME) WIRE_AVATAR else key, updatedAt, image)
 
     suspend fun onRemotePicture(context: Context, message: WireMessage.Picture) = lock.withLock {
         val dao = HomingDatabase.get(context).dao()
@@ -142,8 +148,8 @@ object ItemStore {
             else -> ItemEntity.HOLDER_NONE
         },
         leftPlaceId = m.leftPlaceId.ifEmpty { null },
-        leftLatitude = m.leftLatitude.takeUnless { it.isNaN() },
-        leftLongitude = m.leftLongitude.takeUnless { it.isNaN() },
+        leftLatitude = m.leftLatitude.takeIf { LocationPolicy.onEarth(m.leftLatitude, m.leftLongitude) },
+        leftLongitude = m.leftLongitude.takeIf { LocationPolicy.onEarth(m.leftLatitude, m.leftLongitude) },
         remind = m.remind, hasPicture = m.hasPicture, updatedAt = m.updatedAt, deleted = m.deleted,
     )
 

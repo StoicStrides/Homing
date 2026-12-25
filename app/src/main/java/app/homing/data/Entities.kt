@@ -165,11 +165,16 @@ data class SafetyStateEntity(
     val partnerSosStartedAt: Long = 0,
     /** The partner's SOS came from their duress PIN, so they may not be able to talk freely. */
     val partnerSosDuress: Boolean = false,
+    /** The partner's last finished SOS, so a late message from it can't start it again. */
+    @ColumnInfo(defaultValue = "0") val partnerSosOverFrom: Long = 0,
+    @ColumnInfo(defaultValue = "0") val partnerSosOverTo: Long = 0,
     val lastGaspAt: Long = 0,
     // Lost or stolen partner phone: an erase request, and when that phone confirmed it.
     @ColumnInfo(defaultValue = "0") val wipeRequestedAt: Long = 0,
     @ColumnInfo(defaultValue = "0") val wipeOutboxId: Long = 0,
     @ColumnInfo(defaultValue = "0") val wipeConfirmedAt: Long = 0,
+    /** When the request reached the lost phone; [wipeConfirmedAt] is only set once it says it's erasing. */
+    @ColumnInfo(defaultValue = "0") val wipeReachedAt: Long = 0,
     // Walk me home on this phone.
     @ColumnInfo(defaultValue = "0") val walkActive: Boolean = false,
     @ColumnInfo(defaultValue = "0") val walkStartedAt: Long = 0,
@@ -183,14 +188,36 @@ data class SafetyStateEntity(
     @ColumnInfo(defaultValue = "") val partnerWalkDestinationId: String = "",
 )
 
-/** Where each direction of the emergency-text key ratchet has got to. Exactly one row (id = 0). */
+/**
+ * Where each direction of the emergency-text key ratchet has got to, one row per phone ever paired.
+ * Kept after unpairing: if the same phone is paired again, both carry on from where they were.
+ */
 @Entity(tableName = "sms_keys")
 class SmsKeysEntity(
-    @PrimaryKey val id: Int = 0,
+    /** Whose: the other phone's X25519 public key, in hex. */
+    @PrimaryKey val partner: String,
     val sendCounter: Long,
     val sendKey: ByteArray,
     val receiveCounter: Long,
     val receiveKey: ByteArray,
+)
+
+/**
+ * A phone this one used to be paired with. Kept for 30 days, so an erase request still reaches a lost
+ * phone after its replacement is paired, and so a replacement for the same person keeps their history.
+ */
+@Entity(tableName = "past_partners")
+class PastPartnerEntity(
+    /** Its X25519 public key, in hex. */
+    @PrimaryKey val partner: String,
+    val displayName: String,
+    val phoneNumber: String,
+    val onionAddress: String,
+    val x25519Public: ByteArray,
+    val replacedAt: Long,
+    /** An erase request it hasn't confirmed yet, with the message id it was first sent under. */
+    val eraseBody: ByteArray? = null,
+    val eraseId: Long = 0,
 )
 
 /**
@@ -278,3 +305,6 @@ data class CorrectionEntity(
     val spotLat: Double? = null,
     val spotLon: Double? = null,
 )
+
+/** How a phone's key is written where it names a row. */
+fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }

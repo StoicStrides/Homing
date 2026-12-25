@@ -99,6 +99,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,6 +138,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
+
+/** A place or item being edited, kept in memory only while Homing is locked. */
+private var keptDraft: PlacePanel? = null
 
 @Composable
 fun MapScreen(
@@ -209,7 +213,9 @@ fun MapScreen(
             ).map { points -> points.map { it.latitude to it.longitude } }.filter { it.size >= 2 }
         }
     }
-    var panel by remember { mutableStateOf<PlacePanel>(PlacePanel.None) }
+    // Homing locks when you switch apps; a place or item half made is still there when you're back.
+    var panel by remember { mutableStateOf(keptDraft ?: PlacePanel.None) }
+    LaunchedEffect(Unit) { snapshotFlow { panel }.collect { p -> keptDraft = p.takeIf { it is PlacePanel.Edit || it is PlacePanel.EditItem } } }
     // Whose timeline opens: your partner's from the menu, or whoever's card it was opened from.
     var timelineOwner by remember { mutableStateOf(LocationPointEntity.OWNER_PARTNER) }
     val liveUntil by LocationService.live.collectAsState()
@@ -435,11 +441,11 @@ fun MapScreen(
                         onChange = { panel = editing.copy(draft = it) },
                         onSave = {
                             val d = editing.draft
-                            scope.launch { PlaceStore.save(app, d.id, d.name, d.circles, d.notifyArrive, d.notifyLeave) }
+                            SosController.scope.launch { PlaceStore.save(app, d.id, d.name, d.circles, d.notifyArrive, d.notifyLeave) }
                             panel = editing.returnTo
                         },
                         onDelete = {
-                            editing.draft.id?.let { id -> scope.launch { PlaceStore.delete(app, id) } }
+                            editing.draft.id?.let { id -> SosController.scope.launch { PlaceStore.delete(app, id) } }
                             panel = editing.returnTo
                         },
                         onCancel = { panel = editing.returnTo },
@@ -459,7 +465,7 @@ fun MapScreen(
                             onPick = { panel = combining.copy(otherId = it.id) },
                             onCombine = { detailsFrom ->
                                 val other = places.firstOrNull { it.id == combining.otherId }
-                                if (other != null) scope.launch { PlaceStore.combine(app, place, other, detailsFrom) }
+                                if (other != null) SosController.scope.launch { PlaceStore.combine(app, place, other, detailsFrom) }
                                 panel = combining.returnTo
                             },
                             onCancel = { panel = combining.returnTo },
@@ -504,11 +510,11 @@ fun MapScreen(
                         onChange = { panel = PlacePanel.EditItem(it) },
                         onSave = {
                             val d = editing.draft
-                            scope.launch { saveItemDraft(app, d) }
+                            SosController.scope.launch { saveItemDraft(app, d) }
                             panel = PlacePanel.Items
                         },
                         onDelete = {
-                            editing.draft.id?.let { id -> scope.launch { ItemStore.delete(app, id) } }
+                            editing.draft.id?.let { id -> SosController.scope.launch { ItemStore.delete(app, id) } }
                             panel = PlacePanel.Items
                         },
                         onCancel = { panel = PlacePanel.Items },
@@ -634,7 +640,7 @@ private fun PartnerBar(
             label = "barText",
         ) { shown -> Text(shown, style = MaterialTheme.typography.bodyLarge, maxLines = 1) }
         // Your own sharing, as a single dot: pink and lit while sharing, dim when paused.
-        LiveDot(active = !status.paused && status.running)
+        LiveDot(active = !status.paused && status.running && !status.locationOff)
     }
 }
 
@@ -894,7 +900,7 @@ private fun duration(mins: Long): String = when {
 private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatus): String {
     if (me == null) {
         return when {
-            !status.gpsEnabled -> "Location is off"
+            status.locationOff || !status.gpsEnabled -> "Location is off"
             !status.preciseLocation -> "Approximate location only"
             status.satellitesInView == 0 -> "Searching for GPS…"
             else -> "GPS ${status.satellitesUsed}/${status.satellitesInView} satellites"
@@ -911,7 +917,7 @@ private fun lastUpdate(me: LocationPointEntity?, now: Long, status: SharingStatu
         MotionMode.STILL -> "still"
         MotionMode.LOW_BATTERY -> "battery saver"
     }
-    val gps = if (!status.gpsEnabled) " · location off" else ""
+    val gps = if (status.locationOff || !status.gpsEnabled) " · location off" else ""
     return "${ago.replaceFirstChar { it.uppercase() }} · ${me.batteryPercent}% · $mode$gps"
 }
 

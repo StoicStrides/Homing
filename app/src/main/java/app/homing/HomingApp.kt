@@ -9,6 +9,8 @@ class HomingApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        app.homing.safety.LostPhone.finishErase(this)
+        app.homing.data.DatabaseHealth.install(this)
         app.homing.ui.Buzz.init(this)
         app.homing.map.MapNetwork.block(this)
     }
