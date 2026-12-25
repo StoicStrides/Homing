@@ -28,6 +28,10 @@ class Screens {
         device.wait(Until.hasObject(By.pkg("app.homing").depth(0)), 10_000)
     }
 
+    private fun openSos() = context.startActivity(Intent().setClassName(context, "app.homing.ui.SosActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+    private fun texts() = device.findObjects(By.pkg("app.homing")).mapNotNull { runCatching { it.text ?: it.contentDescription }.getOrNull() }.distinct().joinToString("/").take(300)
+
     private fun unlock(pin: String = "4826") {
         device.wait(Until.hasObject(By.text("Enter your PIN")), 15_000)
         pin.forEach { d -> device.findObject(By.text(d.toString()))?.click() }
@@ -43,10 +47,12 @@ class Screens {
         device.swipe(c.x, c.y, c.x, c.y, 200) // a long press
         val editing = device.wait(Until.hasObject(By.textContains("circle")), 6_000)
         shot("draft-before")
+        say("draft before: ${texts()}")
         device.pressHome()
         Thread.sleep(4_000)
         open(); unlock()
         shot("draft-after")
+        say("draft after: ${texts()}")
         say("draft opened=$editing keptAfterSwitching=${device.hasObject(By.textContains("circle"))}")
     }
 
@@ -100,15 +106,18 @@ class Screens {
         device.unfreezeRotation()
     }
 
-    /** With a screen reader only things marked as buttons can be pressed. The script opens the SOS screen first. */
+    /** With a screen reader only things marked as buttons can be pressed. */
     @Test fun sosButtonForScreenReaders() {
+        openSos()
         val b = device.wait(Until.findObject(By.descContains("Hold for two seconds")), 10_000)
         shot("sos")
+        say("sos screen: ${texts()}")
         say("sosButton found=${b != null} clickable=${b?.isClickable} longClickable=${b?.isLongClickable}")
     }
 
     /** Lifts off early, then holds properly twice in a row. */
     @Test fun sosHold() {
+        openSos()
         val b = device.wait(Until.findObject(By.descContains("Hold for two seconds")), 10_000)!!
         val p = b.visibleCenter
         device.swipe(p.x, p.y, p.x, p.y, 60)
@@ -117,6 +126,7 @@ class Screens {
         device.swipe(p.x, p.y, p.x, p.y, 520)
         device.wait(Until.hasObject(By.text("SOS active")), 6_000)
         shot("sos-active")
+        say("sos screen: ${texts()}")
         say("sosHold startedAfterHold=${device.hasObject(By.text("SOS active"))}")
     }
 }

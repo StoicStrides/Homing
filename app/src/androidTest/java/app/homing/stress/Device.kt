@@ -42,7 +42,9 @@ class Device {
     }
 
     @Test fun sos() = runBlocking {
+        val began = System.currentTimeMillis()
         SosController.start(context, silent = false)
+        say("sos start finished after ${System.currentTimeMillis() - began} ms")
         delay(12_000)
         val s = SafetyStore.get(context)
         say("sos active=${s.sosActive} serviceRunning=${LocationService.status.value.running} tor=${LocationService.torState.value} waiting=${dao.outboxCount()}")
