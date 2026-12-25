@@ -23,6 +23,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.PowerManager
 import android.os.IBinder
@@ -106,8 +107,18 @@ class LocationService : Service() {
     /** Positions saved with a time still to come have been looked for since the service started. */
     @Volatile private var futureCleared = false
 
-    private val gpsListener = LocationListener { location -> onGpsFix(location) }
-    private val passiveListener = LocationListener { location -> onPassiveFix(location) }
+    private val gpsListener = Listener { location -> onGpsFix(location) }
+    private val passiveListener = Listener { location -> onPassiveFix(location) }
+
+    /** Android 10 calls every one of these, and crashes on any that's missing. */
+    private class Listener(private val onFix: (Location) -> Unit) : LocationListener {
+        override fun onLocationChanged(location: Location) = onFix(location)
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) = Unit
+
+        @Deprecated("Only called by Android 10 and older")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    }
     private var lastStoredTime: Long? = null
     private val trackFilter = TrackFilter()
     private val handler = Handler(Looper.getMainLooper())

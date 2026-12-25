@@ -78,7 +78,8 @@ class Screens {
 
     private fun fillProfile() {
         open(); device.wait(Until.hasObject(By.text("Get started")), 15_000)
-        device.findObject(By.text("Get started"))?.click(); Thread.sleep(1500)
+        device.findObject(By.text("Get started"))?.click()
+        device.wait(Until.hasObject(By.clazz("android.widget.EditText")), 10_000); Thread.sleep(1000)
         val fields = device.findObjects(By.clazz("android.widget.EditText"))
         fields.getOrNull(0)?.let { it.click(); it.text = "Toby" }
         device.findObjects(By.clazz("android.widget.EditText")).getOrNull(1)?.let { it.click(); it.text = "07700900001" }
@@ -97,8 +98,8 @@ class Screens {
 
     @Test fun setupInterrupted() {
         fillProfile(); device.pressBack(); Thread.sleep(500)
-        device.findObject(By.text("Continue"))?.click(); Thread.sleep(1500)
-        val before = device.hasObject(By.text("Choose your PIN"))
+        device.wait(Until.findObject(By.text("Continue")), 5_000)?.click()
+        val before = device.wait(Until.hasObject(By.text("Choose your PIN")), 10_000) == true
         device.setOrientationLeft(); Thread.sleep(1200); device.setOrientationNatural(); Thread.sleep(1200)
         val rotated = device.hasObject(By.text("Choose your PIN"))
         device.pressHome(); Thread.sleep(2500); open(); Thread.sleep(1500)

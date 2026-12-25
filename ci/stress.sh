@@ -40,11 +40,12 @@ ready; run Device#partnerSos; run Device#outbox; expect "Partner's SOS with noti
 ready; share; $A "am force-stop $P; mkdir -p /data/local/tmp/f; chown shell /data/local/tmp/f"
 $A 'su shell sh -c "i=0; while fallocate -l 200000000 /data/local/tmp/f/\$i 2>/dev/null; do i=\$((i+1)); done; for s in 20000000 2000000 200000 20000 4096; do while fallocate -l \$s /data/local/tmp/f/\$i 2>/dev/null; do i=\$((i+1)); done; done"' >/dev/null 2>&1
 free=$($A df /data | tail -1 | tr -s ' ' | cut -d' ' -f4 | tr -d '\r'); spare=$($A ls -la /data/data/$P/files/spare | tr -s ' ' | cut -d' ' -f5 | tr -d '\r')
-clearlog; run Device#sos; s="$(said) $(why)"; $A rm -rf /data/local/tmp/f; expect "5 SOS with storage full" "sos active=true serviceRunning=true" "$s crashes: $(fatals) (free $free kB, spare $spare)"
+uid=$($A stat -c %u /data/data/$P | tr -d '\r'); room=$($A "su $uid dd if=/dev/zero of=/data/data/$P/cache/x bs=4096 count=2048 2>&1; rm -f /data/data/$P/cache/x" | tr -d '\r' | grep -oE 'No space left|[0-9]+ bytes' | head -1)
+clearlog; run Device#sos; s="$(said) $(why)"; $A rm -rf /data/local/tmp/f; expect "5 SOS with storage full" "sos active=true serviceRunning=true" "$s crashes: $(fatals) (app writing 8 MB first: $room; spare $spare)"
 
 # --- Sharing stopping
 ready; share; $A pm revoke $P android.permission.ACCESS_FINE_LOCATION; $A pm revoke $P android.permission.ACCESS_COARSE_LOCATION; sleep 40; expect "3 Location permission taken away" "running, told: yes" "$(service), told: $(told) $(crashes)"
-ready; share; $A settings put secure location_mode 0; sleep 25; expect "3 Location switched off for the phone" "running, told: yes" "$(service), told: $(told) $(crashes)"
+ready; share; $A settings put secure location_mode 0; sleep 25; expect "3 Location switched off for the phone" "running, told: yes, crashes: 0" "$(service), told: $(told), crashes: $(fatals) $(crashes)"
 $A settings put secure location_mode 3; sleep 8; expect "3 Location switched back on" "running, told: no" "$(service), told: $(told)"
 ready; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expect "Restart, location all the time" "running, told: no" "$(service), told: $(told)"
 bg revoke; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expect "3 Restart, location while using the app" "running, told: yes" "$(service), told: $(told) $(crashes)"
