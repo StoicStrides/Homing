@@ -40,7 +40,7 @@ object SmsLink {
     private val keysLock = Mutex()
 
     /** Keys moved on but not saved (storage full). Used until they can be, so no key is used twice. */
-    private var unsaved: SmsKeysEntity? = null
+    private val unsaved = HashMap<String, SmsKeysEntity>()
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + DatabaseHealth.guard)
 
     fun canSend(context: Context) =
@@ -114,8 +114,8 @@ object SmsLink {
     }
 
     private suspend fun saveKeys(context: Context, keys: SmsKeysEntity) {
-        unsaved = keys
-        runCatching { HomingDatabase.get(context).dao().saveSmsKeys(keys) }.onSuccess { unsaved = null }
+        unsaved[keys.partner] = keys
+        runCatching { HomingDatabase.get(context).dao().saveSmsKeys(keys) }.onSuccess { unsaved -= keys.partner }
     }
 
     /** The stored ratchet for this partner's phone, or the starting one worked out from the pairing keys. */
@@ -123,7 +123,7 @@ object SmsLink {
         val dao = HomingDatabase.get(context).dao()
         val partner = dao.partner() ?: return null
         val id = partner.x25519Public.hex()
-        unsaved?.takeIf { it.partner == id }?.let { return it }
+        unsaved[id]?.let { return it }
         dao.smsKeys(id)?.let { return it }
         val me = dao.identity() ?: return null
         val identity = Identity(me.x25519Private, me.ed25519Private)

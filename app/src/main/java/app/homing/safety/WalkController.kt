@@ -59,6 +59,7 @@ object WalkController {
 
     private const val SPOT = "spot:"
     private const val ARRIVED_AT_SPOT_M = 75.0
+    private const val ARRIVED_ERROR_M = 50f
 
     /** A destination that isn't a marked place: a spot picked on the map. */
     fun spotDestination(latitude: Double, longitude: Double) = "$SPOT$latitude,$longitude"
@@ -122,7 +123,8 @@ object WalkController {
      */
     suspend fun onMyFix(context: Context, point: LocationPointEntity, errorM: Float = point.accuracyM, now: Long = System.currentTimeMillis()) {
         spot(SafetyStore.get(context).walkDestinationId)?.let { (lat, lon) ->
-            if (point.accuracyM <= 100 && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
+            // A poor reading could land there from a street away, and "arrived safely" has to be true.
+            if (errorM <= ARRIVED_ERROR_M && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
                 end(context, arrived = true)
                 return
             }

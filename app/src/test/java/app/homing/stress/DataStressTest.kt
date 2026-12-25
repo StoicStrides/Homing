@@ -9,6 +9,7 @@ import app.homing.data.LockConfigEntity
 import app.homing.data.OutboxEntity
 import app.homing.items.ItemStore
 import app.homing.location.Fix
+import app.homing.location.Cleanup
 import app.homing.location.FixFilter
 import app.homing.map.MapFile
 import app.homing.places.Circle
@@ -94,7 +95,9 @@ class DataStressTest {
         val now = System.currentTimeMillis()
         w.dao.addPoint(LocationPointEntity(owner = "me", time = now, latitude = 51.5, longitude = -0.1, accuracyM = 5f, speedMps = null, batteryPercent = 80))
         w.dao.addOutbox(OutboxEntity(createdAt = now, body = WireMessage.Event(0, now, "sos_start").encode()))
-        app.homing.location.Cleanup.run(w.dao, trueTime = now, now = now + 365 * day)
+        val wrong = now + 365 * day
+        // By satellite time; by the network's; or not at all when there's only a clock someone set.
+        listOfNotNull(Cleanup.trueTime(now, wrong, false), Cleanup.trueTime(now, wrong, true), Cleanup.trueTime(null, wrong, false)).forEach { Cleanup.run(w.dao, it) }
         assertTrue("History and unsent messages, including an SOS, are deleted", w.dao.latestPoint("me") != null && w.dao.outboxCount() == 1)
     }
 
@@ -106,7 +109,7 @@ class DataStressTest {
         w.dao.addPoint(LocationPointEntity(owner = "me", time = now - 40 * day, latitude = 51.5, longitude = -0.1, accuracyM = 5f, speedMps = null, batteryPercent = 80))
         w.dao.addOutbox(OutboxEntity(createdAt = now - 40 * day, body = WireMessage.Location(0, now - 40 * day, 51.5, -0.1, 5f, null, 80, "gps").encode()))
         w.dao.addOutbox(OutboxEntity(createdAt = now - 40 * day, body = WireMessage.Place(0, "p", "Home", 51.5, -0.1, 100, 1, false).encode()))
-        app.homing.location.Cleanup.run(w.dao, trueTime = now, now = now)
+        Cleanup.run(w.dao, Cleanup.trueTime(null, now, autoClock = true)!!)
         assertEquals(null, w.dao.latestPoint("me"))
         assertTrue(w.dao.pendingOutbox(10).map { WireMessage.decode(it.body) }.single() is WireMessage.Place)
     }

@@ -12,11 +12,17 @@ object Cleanup {
     fun believable(time: Long) = time > WRITTEN
 
     /**
-     * [trueTime] is the time from the satellites. The phone's own clock ([now]) can be wrong, and one a year
-     * ahead would make everything look old enough to delete.
+     * A time to go by, or null if there's none to trust. The phone's clock can be wrong, and one set a year
+     * ahead would make everything look old enough to delete. So it's the time from the satellites
+     * ([gpsTime]), or the clock while the network is setting it ([autoClock]); the earlier, if both.
      */
-    suspend fun run(dao: HomingDao, trueTime: Long, now: Long) {
-        val today = minOf(trueTime, now)
+    fun trueTime(gpsTime: Long?, clock: Long, autoClock: Boolean): Long? = when {
+        gpsTime != null -> minOf(gpsTime, clock)
+        autoClock -> clock
+        else -> null
+    }?.takeIf(::believable)
+
+    suspend fun run(dao: HomingDao, today: Long) {
         val before = today - (dao.sharingState()?.historyDays ?: 30) * DAY_MS
         dao.deletePointsBefore(before)
         dao.deleteDiagnosticsBefore(today - 7 * DAY_MS)

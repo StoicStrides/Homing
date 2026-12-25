@@ -370,7 +370,7 @@ fun LostPhoneControls(partner: PartnerEntity) {
         return
     }
     // A lost phone that's since been replaced.
-    if (state.wipeRequestedAt > 0) {
+    if (System.currentTimeMillis() - state.wipeRequestedAt < 30L * 24 * 60 * 60_000) {
         Text(
             "Old phone · " + when {
                 state.wipeConfirmedAt > 0 -> "erased ${time(state.wipeConfirmedAt)}"

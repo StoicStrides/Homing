@@ -28,6 +28,7 @@ import android.os.PowerManager
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -101,6 +102,9 @@ class LocationService : Service() {
     private lateinit var sensorManager: SensorManager
     private var listening = false
     private var lastCleanup = 0L
+
+    /** Positions saved with a time still to come have been looked for since the service started. */
+    @Volatile private var futureCleared = false
 
     private val gpsListener = LocationListener { location -> onGpsFix(location) }
     private val passiveListener = LocationListener { location -> onPassiveFix(location) }
@@ -474,6 +478,10 @@ class LocationService : Service() {
         FixFilter.bestSeed(candidates, System.currentTimeMillis())?.let { accept(it, LocationPointEntity.SOURCE_SEED, updatePolicy = false) }
     }
 
+    /** Remembered from a while ago, not worked out now. By time since the phone started, so a wrong clock doesn't matter. */
+    private fun stale(location: Location) =
+        SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > FixFilter.WRONG_CLOCK_MS * 1_000_000
+
     private fun toFix(location: Location) = Fix(
         time = location.time,
         latitude = location.latitude,
@@ -487,6 +495,7 @@ class LocationService : Service() {
      * for up to [REFINE_WINDOW_MS], reading every second, and the most accurate reading is kept.
      */
     private fun onGpsFix(location: Location) {
+        if (stale(location)) return
         val fix = toFix(location)
         if (fastMoving) {
             // GPS reads every 2 seconds; one goes out every 4 (travelling) or 8 (walking).
@@ -551,8 +560,7 @@ class LocationService : Service() {
     /** Fixes worked out for other apps. Ignores GPS fixes while Homing's own GPS is running, to avoid duplicates. */
     private fun onPassiveFix(location: Location) {
         if (gpsAvailable && location.provider == LocationManager.GPS_PROVIDER) return
-        // Remembered from earlier, not worked out now.
-        if (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos > FixFilter.WRONG_CLOCK_MS * 1_000_000) return
+        if (stale(location)) return
         val fix = toFix(location)
         // Keep where it came from (gps, network, fused…), so rough estimates can be told apart later.
         accept(fix, "${LocationPointEntity.SOURCE_PASSIVE}:${location.provider ?: "unknown"}", FixFilter.affectsPolicy(fix))
@@ -566,7 +574,7 @@ class LocationService : Service() {
             driftGuard = DriftGuard()
             policy = LocationPolicy()
         }
-        val first = lastStoredTime == null || FixFilter.lastWasFuture(fix, lastStoredTime)
+        val clockPutRight = FixFilter.lastWasFuture(fix, lastStoredTime)
         val rough = !LocationPointEntity.isSolid(source, fix.accuracyM)
         val placesFix = app.homing.places.Fix(fix.time, fix.latitude, fix.longitude, fix.accuracyM, solid = !rough)
         val atFalseSpot = rough && falseSpots.any { it.contains(placesFix) }
@@ -596,8 +604,11 @@ class LocationService : Service() {
                 batteryPercent = battery, source = source,
             )
             // Satellites know the time: anything saved as later than this came from a wrong clock.
-            val trueTime = source == LocationPointEntity.SOURCE_GPS && Cleanup.believable(fix.time)
-            if (first && trueTime) dao.deletePointsAfter(LocationPointEntity.OWNER_ME, fix.time + FixFilter.WRONG_CLOCK_MS)
+            val gps = source == LocationPointEntity.SOURCE_GPS
+            if (gps && (clockPutRight || !futureCleared) && Cleanup.believable(fix.time)) {
+                futureCleared = true
+                dao.deletePointsAfter(LocationPointEntity.OWNER_ME, fix.time + FixFilter.WRONG_CLOCK_MS)
+            }
             dao.addPoint(point)
             if (manualUpdate) {
                 manualUpdate = false
@@ -620,9 +631,10 @@ class LocationService : Service() {
             // Arrived at or left a marked place? (Sent after the position, so it arrives in that order.)
             runCatching { PlaceStore.onMyFix(this@LocationService, point) }
             val now = System.currentTimeMillis()
-            if (trueTime && abs(now - lastCleanup) > 60 * 60_000L) {
+            if (abs(now - lastCleanup) > 60 * 60_000L) {
                 lastCleanup = now
-                Cleanup.run(dao, trueTime = fix.time, now = now)
+                val autoClock = Settings.Global.getInt(contentResolver, Settings.Global.AUTO_TIME, 0) == 1
+                Cleanup.trueTime(if (gps) fix.time else null, now, autoClock)?.let { Cleanup.run(dao, it) }
                 if (!sosMode) SpareSpace.keep(this@LocationService)
             }
         }

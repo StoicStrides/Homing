@@ -249,6 +249,24 @@ class SafetyStressTest {
 
     // --- After the fixes: the same things from the other side ---
 
+    /** Nothing can be saved for a while, and several texts go out. Each must have its own key, or the partner's phone refuses it. */
+    @Test
+    fun a8c_severalTextsWithStorageFullAllArrive() = runBlocking {
+        val toby = World()
+        val texts = Texts(toby)
+        val liv = OtherPhone(toby)
+        SosController.sendTestText(toby.context)
+        assertNotNull(liv.opens(texts.last()))
+        val db = toby.db.openHelper.writableDatabase
+        db.execSQL("CREATE TRIGGER full BEFORE INSERT ON sms_keys BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        SosController.start(toby.context, silent = false)
+        assertNotNull("The first text", liv.opens(texts.last()))
+        repeat(2) { SosController.textUpdate(toby.context); assertNotNull("Update ${it + 1}", liv.opens(texts.last())) }
+        db.execSQL("DROP TRIGGER full")
+        SosController.end(toby.context)
+        assertNotNull("The end", liv.opens(texts.last()))
+    }
+
     /** The SOS couldn't be queued for the internet when it began (storage full, or not paired yet). */
     @Test
     fun a8b_theInternetMessageIsQueuedLaterIfItCouldntBeAtFirst() = runBlocking {

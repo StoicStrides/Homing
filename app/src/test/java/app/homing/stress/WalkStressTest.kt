@@ -94,6 +94,18 @@ class WalkStressTest {
         assertTrue(WalkController.OK !in w.events())
     }
 
+    /** Stopped a street away with poor GPS, one reading lands on the destination. That isn't getting there. */
+    @Test
+    fun w4_aPoorReadingAtTheDestinationIsntArriving() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, WalkController.spotDestination(51.5, -0.1))
+        fun at(lat: Double) = LocationPointEntity(owner = "me", time = 1, latitude = lat, longitude = -0.1, accuracyM = 20f, speedMps = null, batteryPercent = 50)
+        WalkController.onMyFix(w.context, at(51.5002), errorM = 80f)
+        assertTrue(SafetyStore.get(w.context).walkActive)
+        WalkController.onMyFix(w.context, at(51.5002), errorM = 12f)
+        assertTrue(!SafetyStore.get(w.context).walkActive)
+    }
+
     /** The phone's clock is put back an hour during a walk. */
     @Test
     fun w3_putingTheClockBackDoesntDelayTheCheckByAnHour() = runBlocking {

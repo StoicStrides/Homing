@@ -288,11 +288,11 @@ private fun HoldButton(onComplete: suspend () -> Unit) {
                     var fill: Job? = null
                     fill = scope.launch {
                         launch { pressScale.animateTo(0.94f, tween(150)) }
-                        val from = progress
+                        // From nothing each time, so a few short presses never add up to a hold.
                         val began = SystemClock.uptimeMillis()
-                        while (progress < 1f) {
-                            withFrameMillis { progress = (from + (SystemClock.uptimeMillis() - began).toFloat() / HOLD_MS).coerceAtMost(1f) }
-                        }
+                        do {
+                            withFrameMillis { progress = ((SystemClock.uptimeMillis() - began).toFloat() / HOLD_MS).coerceAtMost(1f) }
+                        } while (progress < 1f)
                         started = true
                         Haptics.confirm(view)
                         launch { burst.animateTo(1f, tween(750, easing = FastOutSlowInEasing)) }
