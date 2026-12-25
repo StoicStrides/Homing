@@ -64,5 +64,14 @@ object LockoutPolicy {
         return (BASE_MS shl exponent).coerceAtMost(MAX_MS)
     }
 
-    fun remainingMs(lockedUntil: Long, now: Long): Long = (lockedUntil - now).coerceAtLeast(0)
+    /**
+     * How much of the wait is left. [lockedUntil] and [uptime] count from when the phone started. After a
+     * restart that count begins again, so the wait does too: it's never cut short, and never longer than it was.
+     */
+    fun remainingMs(failedAttempts: Int, lockedUntil: Long, uptime: Long): Long {
+        val wait = lockoutAfter(failedAttempts)
+        if (wait == 0L || lockedUntil == 0L) return 0
+        val lockedAt = lockedUntil - wait
+        return (if (uptime >= lockedAt) lockedUntil - uptime else wait - uptime).coerceAtLeast(0)
+    }
 }

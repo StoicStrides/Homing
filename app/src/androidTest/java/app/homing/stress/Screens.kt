@@ -112,7 +112,7 @@ class Screens {
         val b = device.wait(Until.findObject(By.descContains("Hold for two seconds")), 10_000)
         shot("sos")
         say("sos screen: ${texts()}")
-        say("sosButton found=${b != null} clickable=${b?.isClickable} longClickable=${b?.isLongClickable}")
+        say("sosButton found=${b != null} clickable=${b?.isClickable}")
     }
 
     /** Lifts off early, then holds properly twice in a row. */
@@ -159,5 +159,46 @@ class Screens {
         val nearly = if (half) null else hold(1_700)
         val full = if (half || nearly == true) null else hold(2_600)
         say("sosHoldTimes 1.0 s: $half, 1.7 s: $nearly, 2.6 s: $full")
+    }
+
+    /** What a screen reader's double-tap does: presses without touching. */
+    private fun press(find: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean): Boolean {
+        fun search(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (find(node)) return node
+            for (i in 0 until node.childCount) search(node.getChild(i))?.let { return it }
+            return null
+        }
+        var node = instrumentation.uiAutomation.windows.firstNotNullOfOrNull { search(it.root) } ?: search(instrumentation.uiAutomation.rootInActiveWindow) ?: return false
+        while (!node.isClickable) node = node.parent ?: return false
+        return node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    @Test fun sosByScreenReader() {
+        openSos()
+        device.wait(Until.hasObject(By.descContains("Hold for two seconds")), 10_000)
+        val pressed = press { it.contentDescription?.contains("Hold for two seconds") == true }
+        val asked = device.wait(Until.hasObject(By.text("Send an SOS?")), 5_000) == true
+        val early = device.hasObject(By.text("SOS active"))
+        val sent = press { it.text?.toString() == "Send SOS" }
+        val active = device.wait(Until.hasObject(By.text("SOS active")), 8_000) == true
+        say("screenReader pressed=$pressed asked=$asked sentBeforeConfirming=$early confirmed=$sent active=$active")
+    }
+
+    @Test fun whatShows() {
+        open()
+        Thread.sleep(8_000)
+        say("shows: ${texts()}")
+    }
+
+    /** Homing can't read its data: start again, and get to setup. */
+    @Test fun startAgain() {
+        open()
+        val offered = device.wait(Until.hasObject(By.text("Homing can't read its data")), 20_000) == true
+        device.findObject(By.text("Start again"))?.click()
+        device.wait(Until.hasObject(By.text("Start again?")), 5_000)
+        device.findObjects(By.text("Start again")).lastOrNull()?.click()
+        val setup = device.wait(Until.hasObject(By.text("Get started")), 20_000) == true
+        say("startAgain offered=$offered reachedSetup=$setup")
     }
 }

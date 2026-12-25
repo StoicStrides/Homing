@@ -35,7 +35,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class SafetyStressTest {
     private fun payload(p: Identity, name: String = "Liv") =
-        PairingPayload.forIdentity(p, name, "+447700900002", app.homing.transport.OnionKeys.generate().address)
+        PairingPayload.forIdentity(p, name, if (name == "Liv") "+447700900002" else "+447700900077", app.homing.transport.OnionKeys.generate().address)
 
     private suspend fun World.events() = dao.pendingOutbox(1000).map { WireMessage.decode(it.body) }.filterIsInstance<WireMessage.Event>().map { it.kind }
 
@@ -93,7 +93,45 @@ class SafetyStressTest {
         assertEquals(1, w.events().count { LostPhone.isEraseRequest(it) })
         val repo = HomingRepository(w.dao)
         repo.unpair()
-        assertEquals("The erase request was thrown away before it was delivered", 1, w.events().count { LostPhone.isEraseRequest(it) })
+        val new = Identity.generate()
+        repo.confirmPairing(payload(new), "1")
+        val waiting = w.dao.erasesWaiting()
+        assertEquals("The erase request was thrown away before it was delivered", 1, waiting.size)
+        assertTrue("The new phone would be sent it", w.events().none { LostPhone.isEraseRequest(it) })
+        // What the lost phone gets, and what's shown at each step.
+        val store = app.homing.transport.EraseStore(w.context, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO), waiting.single()) { w.dao.eraseDelivered(it) }
+        val (id, body) = store.pendingAfter(0, 50).single()
+        val kind = (WireMessage.decode(body) as WireMessage.Event).kind
+        assertTrue(LostPhone.isEraseRequest(kind))
+        store.acknowledge(listOf(id))
+        SafetyStore.get(w.context).let { assertTrue(it.wipeReachedAt > 0 && it.wipeConfirmedAt == 0L) }
+        store.onEvent(WireMessage.Event(1, 1, "erasing:${SafetyStore.get(w.context).wipeRequestedAt}"))
+        assertTrue(SafetyStore.get(w.context).wipeConfirmedAt > 0)
+    }
+
+    /** The lost phone turns up again before the request reached it, and is paired again. */
+    @Test
+    fun a4b_aFoundPhoneIsntErased() = runBlocking {
+        for (unpairFirst in listOf(false, true)) {
+            val w = World()
+            LostPhone.markLost(w.context, erase = true)
+            HomingRepository(w.dao).apply { if (unpairFirst) unpair(); confirmPairing(payload(w.partner), "0") }
+            assertTrue(w.events().none { LostPhone.isEraseRequest(it) })
+            assertTrue(w.dao.erasesWaiting().isEmpty())
+            assertEquals(0L, SafetyStore.get(w.context).wipeRequestedAt)
+            assertEquals(PartnerEntity.STATUS_ACTIVE, w.dao.partner()!!.status)
+        }
+    }
+
+    /** Whatever ends up in the queue, a lost phone is only ever sent the erase request. */
+    @Test
+    fun nothingButTheEraseRequestGoesToALostPhone() = runBlocking {
+        val w = World()
+        LostPhone.markLost(w.context, erase = true)
+        w.dao.addOutbox(app.homing.data.OutboxEntity(createdAt = 1, body = WireMessage.Location(0, 1, 51.5, -0.1, 5f, null, 80, "gps").encode()))
+        val store = DbPeerStore(w.context, w.dao)
+        assertTrue(LostPhone.isEraseRequest((WireMessage.decode(store.pendingAfter(0, 50).single().second) as WireMessage.Event).kind))
+        assertTrue(store.urgentAfter(0).isEmpty())
     }
 
     /** The lost phone's clock is six minutes slow, so it refuses the request, but its "received" still comes back. */
@@ -106,9 +144,35 @@ class SafetyStressTest {
         val kind = "wipe:$time:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(signature)
         val store = DbPeerStore(lostPhone.context, lostPhone.dao)
         val accepted = runCatching { store.onEvent(WireMessage.Event(1, time, kind)) }.isSuccess
-        Thread.sleep(6_500)
-        val erased = lostPhone.context.getSharedPreferences("marker", 0) == null || runCatching { lostPhone.dao.identity() }.getOrNull() == null
+        Thread.sleep(12_000)
+        val erased = runCatching { lostPhone.dao.identity() }.getOrNull() == null
         assertTrue("Refused the erase but confirmed it: the owner is shown \"erased\"", erased || !accepted)
+    }
+
+    /** On the owner's phone: arriving isn't erasing. */
+    @Test
+    fun a5b_reachingTheLostPhoneIsntShownAsErased() = runBlocking {
+        val w = World()
+        LostPhone.markLost(w.context, erase = true)
+        val store = DbPeerStore(w.context, w.dao)
+        store.acknowledge(listOf(SafetyStore.get(w.context).wipeOutboxId))
+        assertEquals(0L, SafetyStore.get(w.context).wipeConfirmedAt)
+        store.onEvent(WireMessage.Event(9, 1, "erasing:${SafetyStore.get(w.context).wipeRequestedAt}"))
+        assertTrue(SafetyStore.get(w.context).wipeConfirmedAt > 0)
+    }
+
+    /** Switched off in the seconds between accepting the request and erasing. */
+    @Test
+    fun a5c_anEraseThatWasCutOffFinishesWhenHomingStarts() {
+        val w = World()
+        val picture = java.io.File(w.context.filesDir, "something").also { it.writeText("x") }
+        val map = java.io.File(w.context.filesDir, "maps/map.pmtiles").also { it.parentFile!!.mkdirs(); it.writeText("x") }
+        LostPhone.finishErase(w.context)
+        assertTrue(picture.exists())
+        LostPhone.markErasing(w.context)
+        LostPhone.finishErase(w.context)
+        assertFalse(picture.exists())
+        assertTrue(map.exists())
     }
 
     /** Liv paused sharing on her old phone, then got a new one and paired it. */
@@ -168,6 +232,77 @@ class SafetyStressTest {
         assertNotNull("Liv's phone refuses every text from now on, as if it were a repeat", liv.opens(texts.last()))
     }
 
+    /** One phone has lost count of its texts (as after unpairing with an older version). The internet link puts it right. */
+    @Test
+    fun a9b_lostCountOfTextsIsPutRightOverTheInternet() = runBlocking {
+        val toby = World()
+        val texts = Texts(toby)
+        val liv = OtherPhone(toby)
+        repeat(5) { SosController.sendTestText(toby.context); assertNotNull(liv.opens(texts.last())) }
+        toby.db.openHelper.writableDatabase.execSQL("DELETE FROM sms_keys")
+        SosController.sendTestText(toby.context)
+        assertEquals("The count wasn't lost, so this proves nothing", null, liv.opens(texts.last()))
+        DbPeerStore(toby.context, toby.dao).onEvent(WireMessage.Event(1, 1, liv.catchUp()))
+        SosController.start(toby.context, silent = false)
+        assertNotNull(liv.opens(texts.last()))
+    }
+
+    // --- After the fixes: the same things from the other side ---
+
+    /** The SOS couldn't be queued for the internet when it began (storage full, or not paired yet). */
+    @Test
+    fun a8b_theInternetMessageIsQueuedLaterIfItCouldntBeAtFirst() = runBlocking {
+        val w = World()
+        w.db.openHelper.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        SosController.start(w.context, silent = false)
+        assertTrue(SafetyStore.get(w.context).sosActive && w.events().isEmpty())
+        w.db.openHelper.writableDatabase.execSQL("DROP TRIGGER full")
+        SosController.requeue(w.context)
+        SosController.requeue(w.context)
+        assertEquals(listOf(PartnerAlerts.KIND_SOS_START), w.events())
+    }
+
+    /** A new SOS straight after one that ended must never be taken for the old one. */
+    @Test
+    fun a6c_aNewSosAfterOneThatEndedStillSounds() = runBlocking {
+        val w = World()
+        PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_START, 100_000)
+        PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_END, 600_000)
+        PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_START, 600_000)
+        assertTrue(SafetyStore.get(w.context).partnerSosActive)
+        // The first one's end arrives again, late, by text.
+        PartnerAlerts.onText(w.context, SmsPayload(SmsPayload.Kind.SOS_END, time = 599_000, ref = 100_000))
+        assertTrue("A late text about the last SOS ended this one", SafetyStore.get(w.context).partnerSosActive)
+    }
+
+    /** Whichever order the two replies come in, the sender sees that no alarm showed. */
+    @Test
+    fun a7b_theSenderSeesTheAlarmCouldntShow() = runBlocking {
+        for (mutedFirst in listOf(true, false)) {
+            val w = World()
+            SosController.start(w.context, silent = false)
+            val s = SafetyStore.get(w.context)
+            val replies = listOf<suspend () -> Unit>(
+                { PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_MUTED, s.sosStartedAt) },
+                { PartnerAlerts.onAcknowledged(w.context, listOf(s.sosOutboxId)) },
+            )
+            (if (mutedFirst) replies else replies.reversed()).forEach { it() }
+            assertEquals(PartnerAlerts.VIA_MUTED, SafetyStore.get(w.context).sosDeliveredVia)
+        }
+    }
+
+    /** Killed between saving the event and sounding the alarm: it must sound when the message is sent again. */
+    @Test
+    fun a1c_anSosInterruptedHalfWayStillSounds() = runBlocking {
+        val w = World()
+        w.db.openHelper.writableDatabase.execSQL("CREATE TRIGGER stop BEFORE INSERT ON safety_state BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+        assertTrue(runCatching { PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_START, 100_000) }.isFailure)
+        w.db.openHelper.writableDatabase.execSQL("DROP TRIGGER stop")
+        PartnerAlerts.onEvent(w.context, PartnerAlerts.KIND_SOS_START, 100_000)
+        assertTrue(SafetyStore.get(w.context).partnerSosActive)
+        assertTrue(w.notifications().any { "SOS" in it })
+    }
+
     /** Whoever has the lost phone tries to get at this one. */
     @Test
     fun l2_aLostPhoneIsIgnoredAndCantEraseThisOne() = runBlocking {
@@ -184,7 +319,7 @@ class SafetyStressTest {
         store.onEvent(WireMessage.Event(3, now, "wipe:$now:$signature"))
         assertEquals("Its location was accepted", null, w.dao.latestPoint("partner"))
         assertFalse("Its SOS was accepted", SafetyStore.get(w.context).partnerSosActive)
-        kotlinx.coroutines.delay(6_000)
+        kotlinx.coroutines.delay(12_000)
         assertNotNull("The lost phone erased this one", runCatching { w.dao.identity() }.getOrNull())
     }
 

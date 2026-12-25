@@ -361,12 +361,24 @@ fun LostPhoneControls(partner: PartnerEntity) {
             "$name's phone: marked lost" +
                 when {
                     state.wipeConfirmedAt > 0 -> " · erased ${time(state.wipeConfirmedAt)}"
+                    state.wipeReachedAt > 0 -> " · erase request received"
                     state.wipeRequestedAt > 0 -> " · erase pending"
                     else -> ""
                 } + "\nUnpair, then pair in person to share again",
             style = MaterialTheme.typography.bodyMedium, color = HomingColors.Alert,
         )
         return
+    }
+    // A lost phone that's since been replaced.
+    if (state.wipeRequestedAt > 0) {
+        Text(
+            "Old phone · " + when {
+                state.wipeConfirmedAt > 0 -> "erased ${time(state.wipeConfirmedAt)}"
+                state.wipeReachedAt > 0 -> "erase request received"
+                else -> "erase pending"
+            },
+            style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+        )
     }
     QuietButton("$name's phone is lost or stolen", { asking = true }, color = HomingColors.Alert)
     if (asking) {

@@ -1,7 +1,13 @@
 package app.homing.data
 
+import android.os.SystemClock
 import app.homing.crypto.Identity
 import app.homing.crypto.SafetyNumber
+import app.homing.items.ItemStore
+import app.homing.location.LocationService
+import app.homing.places.CorrectionStore
+import app.homing.places.PlaceStore
+import app.homing.safety.WalkController
 import app.homing.transport.OnionKeys
 import app.homing.transport.WireMessage
 import kotlinx.coroutines.flow.map
@@ -22,6 +28,8 @@ class HomingRepository(
     private val dao: HomingDao,
     private val hasher: PinHasher = PinHasher(),
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Time since the phone started: unlike the clock, nobody can change it. PIN waits go by this. */
+    private val uptime: () -> Long = SystemClock::elapsedRealtime,
     /** Starts the silent SOS when the duress PIN is used (see SosController). */
     private val onDuress: suspend () -> Unit = {},
 ) {
@@ -111,7 +119,7 @@ class HomingRepository(
      */
     suspend fun unlock(pin: String): UnlockOutcome = withContext(Dispatchers.Default) {
         val config = dao.lockConfig() ?: return@withContext UnlockOutcome.Wrong(0)
-        val remaining = LockoutPolicy.remainingMs(config.lockedUntil, clock())
+        val remaining = LockoutPolicy.remainingMs(config.failedAttempts, config.lockedUntil, uptime())
         if (remaining > 0) return@withContext UnlockOutcome.LockedOut(remaining)
 
         val record = PinRecord(config.pinSalt, config.pinHash, config.duressSalt, config.duressHash)
@@ -131,7 +139,7 @@ class HomingRepository(
             else -> {
                 val failed = config.failedAttempts + 1
                 val wait = LockoutPolicy.lockoutAfter(failed)
-                dao.updateAttempts(failed, if (wait > 0) clock() + wait else 0)
+                dao.updateAttempts(failed, if (wait > 0) uptime() + wait else 0)
                 UnlockOutcome.Wrong(wait)
             }
         }
@@ -148,7 +156,7 @@ class HomingRepository(
      */
     private suspend fun verifyMainPin(pin: String): VerifyOutcome {
         val config = dao.lockConfig() ?: return VerifyOutcome.Rejected("Set up Homing first.")
-        if (LockoutPolicy.remainingMs(config.lockedUntil, clock()) > 0) return VerifyOutcome.Rejected("Too many attempts. Try again shortly.")
+        if (LockoutPolicy.remainingMs(config.failedAttempts, config.lockedUntil, uptime()) > 0) return VerifyOutcome.Rejected("Too many attempts. Try again shortly.")
         val record = PinRecord(config.pinSalt, config.pinHash, config.duressSalt, config.duressHash)
         val result = verifier.check(pin, record)
         if (result == PinResult.NORMAL) {
@@ -158,7 +166,7 @@ class HomingRepository(
         if (result == PinResult.DURESS && config.duressEnabled) recordDuress()
         val failed = config.failedAttempts + 1
         val wait = LockoutPolicy.lockoutAfter(failed)
-        dao.updateAttempts(failed, if (wait > 0) clock() + wait else 0)
+        dao.updateAttempts(failed, if (wait > 0) uptime() + wait else 0)
         return VerifyOutcome.Rejected(if (wait > 0) "Too many attempts. Try again shortly." else "That PIN isn't right.")
     }
 
@@ -177,7 +185,7 @@ class HomingRepository(
      */
     suspend fun checkSosPin(pin: String): SosPin = withContext(Dispatchers.Default) {
         val config = dao.lockConfig() ?: return@withContext SosPin.WRONG
-        if (LockoutPolicy.remainingMs(config.lockedUntil, clock()) > 0) return@withContext SosPin.LOCKED_OUT
+        if (LockoutPolicy.remainingMs(config.failedAttempts, config.lockedUntil, uptime()) > 0) return@withContext SosPin.LOCKED_OUT
         val record = PinRecord(config.pinSalt, config.pinHash, config.duressSalt, config.duressHash)
         when (verifier.check(pin, record)) {
             PinResult.NORMAL -> {
@@ -197,7 +205,7 @@ class HomingRepository(
     private suspend fun wrongAttempt(failedBefore: Int): SosPin {
         val failed = failedBefore + 1
         val wait = LockoutPolicy.lockoutAfter(failed)
-        dao.updateAttempts(failed, if (wait > 0) clock() + wait else 0)
+        dao.updateAttempts(failed, if (wait > 0) uptime() + wait else 0)
         return if (wait > 0) SosPin.LOCKED_OUT else SosPin.WRONG
     }
 
@@ -234,7 +242,7 @@ class HomingRepository(
     }
 
     suspend fun lockoutRemainingMs(): Long =
-        dao.lockConfig()?.let { LockoutPolicy.remainingMs(it.lockedUntil, clock()) } ?: 0
+        dao.lockConfig()?.let { LockoutPolicy.remainingMs(it.failedAttempts, it.lockedUntil, uptime()) } ?: 0
 
     suspend fun screenshotsAllowed(): Boolean = dao.lockConfig()?.allowScreenshots == true
 
@@ -272,14 +280,75 @@ class HomingRepository(
     }
 
     suspend fun confirmPairing(payload: PairingPayload, safetyNumber: String) {
-        val previous = dao.partner()
-        if (previous == null || !previous.x25519Public.contentEquals(payload.x25519Public)) {
-            // A different phone: start with a clean slate for message tracking.
-            dao.clearReceived()
-            dao.clearOutbox()
-            dao.clearSmsKeys()
+        val key = payload.x25519Public.hex()
+        val current = dao.partner()
+        val last = dao.lastPastPartner()
+        val samePhone = if (current != null) current.x25519Public.hex() == key else last?.partner == key
+        val found = samePhone || dao.countPastPartner(key) > 0
+        SafetyStore.update(dao) { state ->
+            val clean = if (samePhone) state else withoutPartner(state)
+            // It was lost, and here it is again: there's nothing to erase any more.
+            if (found) clean.copy(wipeRequestedAt = 0, wipeOutboxId = 0, wipeReachedAt = 0, wipeConfirmedAt = 0) else clean
         }
-        savePartner(payload, safetyNumber)
+        dao.together {
+            if (current != null && !samePhone) remember(current)
+            if (samePhone && current?.status == PartnerEntity.STATUS_LOST) dao.clearOutbox() // the erase request
+            if (!samePhone) {
+                // A different phone: nothing the old one said applies to it.
+                dao.clearReceived()
+                dao.clearOutbox()
+                dao.clearPartnerEvents()
+                val before = current?.let { it.displayName to it.phoneNumber } ?: last?.let { it.displayName to it.phoneNumber }
+                if (before != null && !samePerson(before, payload)) {
+                    dao.deletePointsOf(LocationPointEntity.OWNER_PARTNER)
+                    dao.deletePresence(LocationPointEntity.OWNER_PARTNER)
+                    dao.deleteCorrectionsOf(LocationPointEntity.OWNER_PARTNER)
+                    dao.deletePicture(ItemStore.AVATAR_PARTNER)
+                }
+            }
+            dao.deletePastPartner(key)
+            savePartner(payload, safetyNumber)
+            sendEverything()
+        }
+        // An SOS running here has to reach the new phone too (see SosController.requeue).
+        SafetyStore.update(dao) { if (it.sosActive) it.copy(sosOutboxId = 0, sosDeliveredAt = 0) else it }
+        LocationService.kickLink()
+    }
+
+    /** A replacement phone for the same person keeps their history here. */
+    private fun samePerson(before: Pair<String, String>, now: PairingPayload): Boolean {
+        fun digits(number: String) = number.filter { it.isDigit() }.takeLast(9)
+        return before.first.trim().equals(now.displayName.trim(), ignoreCase = true) ||
+            digits(before.second).let { it.length >= 6 && it == digits(now.phoneNumber) }
+    }
+
+    private fun withoutPartner(state: SafetyStateEntity) = state.copy(
+        partnerLastHeardAt = 0, lostContactAlertedAt = 0,
+        partnerSosActive = false, partnerSosStartedAt = 0, partnerSosDuress = false, partnerSosOverFrom = 0, partnerSosOverTo = 0,
+        partnerWalkActive = false, partnerWalkStartedAt = 0, partnerWalkDestinationId = "",
+    )
+
+    /** Everything the two phones share, for one that may have none of it. Where both have something, the newer edit wins. */
+    private suspend fun sendEverything() {
+        suspend fun queue(message: WireMessage) = dao.addOutbox(OutboxEntity(createdAt = clock(), body = message.encode()))
+        dao.allPlaces().forEach { queue(PlaceStore.toWire(it)) }
+        dao.allItems().forEach { queue(ItemStore.toWire(it)) }
+        dao.pictures().filter { it.key != ItemStore.AVATAR_PARTNER }.forEach { queue(ItemStore.toWire(it.key, it.updatedAt, it.image)) }
+        dao.allCorrections().forEach { queue(CorrectionStore.toWire(it)) }
+        if (dao.sharingState()?.paused == true) queue(WireMessage.Event(0, clock(), LocationService.EVENT_KIND_PAUSED))
+        dao.safetyState()?.takeIf { it.walkActive }?.let { queue(WireMessage.Event(0, it.walkStartedAt, WalkController.START + it.walkDestinationId)) }
+    }
+
+    /** Keeps what's needed of a phone being unpaired, including an erase request it hasn't had yet. */
+    private suspend fun remember(partner: PartnerEntity) {
+        val state = dao.safetyState()
+        val erase = if (partner.status == PartnerEntity.STATUS_LOST && state != null) dao.outboxItem(state.wipeOutboxId) else null
+        dao.savePastPartner(
+            PastPartnerEntity(
+                partner.x25519Public.hex(), partner.displayName, partner.phoneNumber, partner.onionAddress, partner.x25519Public,
+                replacedAt = clock(), eraseBody = erase?.body, eraseId = erase?.id ?: 0,
+            ),
+        )
     }
 
     /** The partner's onion address is known, so the phones can connect. */
@@ -298,15 +367,11 @@ class HomingRepository(
         ),
     )
 
-    suspend fun unpair() {
+    /** Forgets the pairing. Your places, items, pictures and history stay. */
+    suspend fun unpair() = dao.together {
+        dao.partner()?.let { remember(it) }
         dao.deletePartner()
         dao.clearOutbox()
         dao.clearReceived()
-        dao.clearSmsKeys()
-        dao.clearPlaces()
-        dao.clearPresence()
-        dao.clearPictures()
-        dao.clearItems()
-        dao.clearCorrections()
     }
 }

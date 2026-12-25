@@ -26,7 +26,9 @@ class ShareStressTest {
         @Suppress("DEPRECATION")
         shadowOf(w.context.packageManager).setPackageArchiveInfo(temp.path, PackageInfo().apply { packageName = "app.filex"; versionName = "9"; versionCode = 9 })
         val activity = Robolectric.buildActivity(ShareUpdateActivity::class.java, Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri)).create().start().resume()
-        repeat(50) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(50) }
+        var tries = 0
+        while (!temp.exists() && tries++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(50) }
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(50) }
         assertTrue("The file was never read", temp.exists())
         activity.get().finish()
         activity.pause().stop().destroy()

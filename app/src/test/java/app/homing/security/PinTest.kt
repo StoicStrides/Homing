@@ -50,6 +50,20 @@ class PinTest {
         assertEquals(30_000, LockoutPolicy.lockoutAfter(5))
         assertEquals(60_000, LockoutPolicy.lockoutAfter(6))
         assertEquals(60 * 60_000L, LockoutPolicy.lockoutAfter(50))
-        assertEquals(0, LockoutPolicy.remainingMs(1_000, 5_000))
+    }
+
+    @Test
+    fun theWaitCountsRealTimeAndStartsAgainAfterARestart() {
+        val uptime = 1_000_000L
+        val until = uptime + LockoutPolicy.lockoutAfter(6)
+        assertEquals(60_000, LockoutPolicy.remainingMs(6, until, uptime))
+        assertEquals(20_000, LockoutPolicy.remainingMs(6, until, uptime + 40_000))
+        assertEquals(0, LockoutPolicy.remainingMs(6, until, uptime + 60_000))
+        // Restarted: the phone has only been on for 5 seconds.
+        assertEquals(55_000, LockoutPolicy.remainingMs(6, until, 5_000))
+        assertEquals(0, LockoutPolicy.remainingMs(6, until, 61_000))
+        // A wait saved by an older version, as a date, is never longer than it should be.
+        assertEquals(0, LockoutPolicy.remainingMs(6, 1_800_000_000_000, 3_600_000))
+        assertEquals(0, LockoutPolicy.remainingMs(0, 0, 5))
     }
 }

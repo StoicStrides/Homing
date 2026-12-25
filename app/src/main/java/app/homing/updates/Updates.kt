@@ -83,6 +83,11 @@ object Updates {
         engine(context).tick()
     }
 
+    /** They changed their mind: the copy goes. */
+    fun discardShared(context: Context) {
+        File(givenDir(context), "incoming.tmp").delete()
+    }
+
     private fun givenDir(context: Context) = File(context.filesDir, "updates-given")
 
     private class Phone(private val context: Context) : UpdateHost {

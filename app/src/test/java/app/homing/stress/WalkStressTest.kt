@@ -40,7 +40,7 @@ class WalkStressTest {
             y = y * keep + r.nextGaussian() * step * sqrt(1 - keep * keep)
             val fix = Fix(t, 51.5 + y / 111_320, -0.1 + x / (111_320 * cos(Math.toRadians(51.5))), accuracyM, null)
             (filter.add(fix) as? TrackFilter.Result.Accepted)?.estimate?.let {
-                WalkController.onMyFix(w.context, LocationPointEntity(owner = "me", time = t, latitude = it.latitude, longitude = it.longitude, accuracyM = it.accuracyM, speedMps = null, batteryPercent = 50))
+                WalkController.onMyFix(w.context, LocationPointEntity(owner = "me", time = t, latitude = it.latitude, longitude = it.longitude, accuracyM = it.accuracyM, speedMps = null, batteryPercent = 50), errorM = accuracyM, now = t)
             }
             WalkController.tick(w.context, t)
             if (SafetyStore.get(w.context).sosActive) break
@@ -55,6 +55,55 @@ class WalkStressTest {
         val results = listOf(8f, 20f, 40f, 80f).associateWith { a -> (1L..12L).map { lyingStill(a, it) } }
         val report = results.map { (a, n) -> "±${a.toInt()} m: SOS sent ${n.count { it.sos }}/12, partner told \"says they're OK\" ${n.count { it.saidOk }}/12" }
         assertTrue(report.joinToString("; "), results.values.flatten().all { it.sos && !it.saidOk })
+    }
+
+    /** Walking at a normal pace, with GPS as poor as it gets, isn't mistaken for lying still. */
+    @Test
+    fun w1b_walkingIsntMistakenForStandingStill() = runBlocking {
+        for (accuracyM in listOf(8f, 20f, 40f)) for (seed in 1L..4L) {
+            val w = World()
+            WalkController.start(w.context, null)
+            val filter = TrackFilter()
+            val r = Random(seed)
+            val from = SafetyStore.get(w.context).walkStartedAt
+            for (t in from + 20_000..from + 15 * 60_000L step 20_000) {
+                val north = (t - from) / 1000.0 * 1.2 + r.nextGaussian() * accuracyM / 1.515
+                val fix = Fix(t, 51.5 + north / 111_320, -0.1, accuracyM, null)
+                (filter.add(fix) as? TrackFilter.Result.Accepted)?.estimate?.let {
+                    WalkController.onMyFix(w.context, LocationPointEntity(owner = "me", time = t, latitude = it.latitude, longitude = it.longitude, accuracyM = it.accuracyM, speedMps = null, batteryPercent = 50), errorM = accuracyM, now = t)
+                }
+                WalkController.tick(w.context, t)
+                assertEquals("Asked while walking (±$accuracyM m)", 0L, SafetyStore.get(w.context).walkCheckAskedAt)
+            }
+            w.db.close()
+        }
+    }
+
+    /** Once it's asked, being moved (by a car, say) isn't an answer; only the person is. */
+    @Test
+    fun w1c_onlyAnAnswerCancelsTheCheck() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, null)
+        val from = SafetyStore.get(w.context).walkStartedAt
+        fun at(lat: Double, t: Long) = LocationPointEntity(owner = "me", time = t, latitude = lat, longitude = -0.1, accuracyM = 5f, speedMps = null, batteryPercent = 50)
+        WalkController.onMyFix(w.context, at(51.5, from), now = from)
+        WalkController.tick(w.context, from + 5 * 60_000)
+        WalkController.onMyFix(w.context, at(51.6, from + 6 * 60_000), now = from + 6 * 60_000)
+        WalkController.tick(w.context, from + 7 * 60_000)
+        assertTrue(SafetyStore.get(w.context).sosActive)
+        assertTrue(WalkController.OK !in w.events())
+    }
+
+    /** The phone's clock is put back an hour during a walk. */
+    @Test
+    fun w3_putingTheClockBackDoesntDelayTheCheckByAnHour() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, null)
+        val back = SafetyStore.get(w.context).walkStartedAt - 60 * 60_000
+        WalkController.tick(w.context, back)
+        WalkController.tick(w.context, back + 5 * 60_000)
+        WalkController.tick(w.context, back + 7 * 60_000)
+        assertTrue(SafetyStore.get(w.context).sosActive)
     }
 
     /** Saving fails at the very moment the unanswered check should become an SOS. */

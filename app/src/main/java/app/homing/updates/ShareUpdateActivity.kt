@@ -53,5 +53,11 @@ class ShareUpdateActivity : ComponentActivity() {
         }
     }
 
+    /** Sent files have been moved by now, so whatever is still here was cancelled. */
+    override fun onDestroy() {
+        if (isFinishing) Updates.discardShared(this)
+        super.onDestroy()
+    }
+
     private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 }

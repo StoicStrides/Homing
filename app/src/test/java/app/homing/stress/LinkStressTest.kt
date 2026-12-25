@@ -48,7 +48,11 @@ class LinkStressTest {
         override suspend fun pendingAfter(afterId: Long, limit: Int) =
             synchronized(outbox) { outbox.filterKeys { it > afterId }.entries.take(limit).map { it.key to it.value } }
         override suspend fun acknowledge(ids: List<Long>) = synchronized(outbox) { ids.forEach { outbox.remove(it) } }
-        override suspend fun firstTimeReceived(remoteId: Long) = seen.add(remoteId)
+        override suspend fun received(remoteId: Long) = remoteId in seen
+        override suspend fun markReceived(remoteId: Long) { seen += remoteId }
+        override suspend fun urgentAfter(afterId: Long) = synchronized(outbox) {
+            outbox.filterKeys { it > afterId }.entries.filter { (_, b) -> runCatching { WireMessage.decode(b) }.getOrNull() is WireMessage.Event }.map { it.key to it.value }
+        }
         override suspend fun onLocation(message: WireMessage.Location) { received += message }
         override suspend fun onEvent(message: WireMessage.Event) { received += message }
     }
@@ -149,6 +153,40 @@ class LinkStressTest {
         a.link.start()
         val arrived = eventually(10_000) { b.store.received.any { it is WireMessage.Event } }
         assertTrue("The SOS never arrives; ${a.attempts.get()} reconnections in 10 seconds", arrived)
+    }
+
+    /** A message this phone can't read arrives; it's the sender's fault, and must not cost the connection. */
+    @Test
+    fun b18b_anUnreadableMessageArrivingDoesntDropTheConnection() = runBlocking {
+        val b = Phone(bob, alice)
+        val s = Socket(InetAddress.getLoopbackAddress(), b.server.localPort)
+        val session = kotlinx.coroutines.withContext(Dispatchers.IO) { app.homing.transport.PeerSession.connect(s.getInputStream(), s.getOutputStream(), alice.x25519Private, bob.x25519Public) }
+        // A picture cut short, as a version with a different layout might look.
+        fun part(of: Any, name: String) = of.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(of)!!
+        val sending = part(part(session, "session"), "send")
+        val sealed = sending.javaClass.methods.first { it.name == "encrypt" }.invoke(sending, ByteArray(0), WireMessage.Picture(1, "avatar", 1, ByteArray(100)).encode().copyOf(50))
+        part(session, "io").let { io -> io.javaClass.methods.first { it.name == "write" }.invoke(io, sealed) }
+        session.send(WireMessage.Event(2, 100_000, "sos_start"))
+        assertTrue(eventually(5_000) { b.store.received.any { it is WireMessage.Event } })
+        assertEquals(LinkStatus.State.CONNECTED, b.link.status.value.state)
+        s.close()
+    }
+
+    /** Something that can never be handled is never confirmed, and never holds up what's behind it. */
+    @Test
+    fun a1b_whatCantBeHandledIsntConfirmedAndDoesntBlock() = runBlocking {
+        val picky = object : Store() {
+            override suspend fun onLocation(message: WireMessage.Location) = throw IllegalStateException("never works")
+        }
+        val a = Phone(alice, bob)
+        val b = Phone(bob, alice, picky)
+        a.partnerPort = b.server.localPort
+        a.store.queue(WireMessage.Location(0, 1, 51.5, -0.1, 5f, null, 80, "gps"))
+        a.store.queue(WireMessage.Event(0, 100_000, "sos_start"))
+        a.link.start()
+        assertTrue(eventually(10_000) { b.store.received.any { it is WireMessage.Event } })
+        assertTrue(eventually(3_000) { a.store.outbox.size == 1 })
+        assertEquals(1, a.attempts.get())
     }
 
     /** Connecting and dropping over and over: the status must match what's true at the end. */

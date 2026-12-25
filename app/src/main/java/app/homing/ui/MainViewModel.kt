@@ -1,5 +1,6 @@
 package app.homing.ui
 
+import app.homing.safety.LostPhone
 import app.homing.safety.SosController
 import android.app.Application
 import android.net.Uri
@@ -11,6 +12,7 @@ import app.homing.map.MapFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.homing.CrashLog
+import app.homing.data.DatabaseHealth
 import app.homing.data.HomingDatabase
 import app.homing.data.HomingRepository
 import app.homing.data.HomingRepository.VerifyOutcome
@@ -27,7 +29,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class Screen { LOADING, SETUP, LOCKED, HOME }
+enum class Screen { LOADING, SETUP, LOCKED, HOME, UNREADABLE, NO_SPACE }
 
 data class LockUi(
     val message: String? = null,
@@ -111,7 +113,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
+        open()
+    }
+
+    /** Opens the saved data and goes to the first screen, or to one that says why it can't be opened. */
+    fun open() {
         viewModelScope.launch {
+            when (withContext(Dispatchers.IO) { DatabaseHealth.check(getApplication()) }) {
+                DatabaseHealth.State.UNREADABLE -> return@launch _screen.emit(Screen.UNREADABLE)
+                DatabaseHealth.State.NO_SPACE -> return@launch _screen.emit(Screen.NO_SPACE)
+                DatabaseHealth.State.FINE -> Unit
+            }
             val repository = withContext(Dispatchers.IO) { HomingRepository(
                     HomingDatabase.get(getApplication()).dao(),
                     onDuress = { SosController.run { SosController.start(getApplication(), silent = true, duress = true) } },
@@ -121,6 +133,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _mapInfo.value = withContext(Dispatchers.IO) { MapFile.installed(getApplication<Application>().filesDir) }
             _screen.value = if (repository.isSetUp()) Screen.LOCKED else Screen.SETUP
             if (_screen.value == Screen.LOCKED) refreshLockState()
+        }
+    }
+
+    /** Clears data that can't be read, and starts from setup. */
+    fun startAgain() {
+        viewModelScope.launch {
+            _screen.value = Screen.LOADING
+            withContext(Dispatchers.IO) { LostPhone.startAgain(getApplication()) }
+            open()
         }
     }
 
@@ -311,9 +332,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun enterHome() {
         val app = getApplication<Application>()
         LocationService.kickLink()
-        if (repo.sharingEnabled() && LocationService.hasLocationPermission(app) && !LocationService.status.value.running) {
-            LocationService.start(app)
-        }
+        val status = LocationService.status.value
+        if (repo.sharingEnabled() && (!status.running || status.locationOff)) runCatching { LocationService.start(app) }
         _myCode.value = repo.myPairingCode()
         refreshSecurity()
         _screen.value = Screen.HOME

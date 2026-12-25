@@ -34,6 +34,11 @@ object Watchdog {
         )
     }
 
+    /** Starts sharing from the background, or says it's stopped if Android won't allow that. */
+    fun startOrTell(context: Context, reason: String? = null) {
+        runCatching { LocationService.start(context, reason = reason) }.onFailure { notifyStopped(context) }
+    }
+
     fun cancel(context: Context) {
         context.getSystemService(AlarmManager::class.java).cancel(pendingIntent(context))
     }
@@ -58,13 +63,16 @@ object Watchdog {
             NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_homing)
                 .setContentTitle("Location sharing stopped")
-                .setContentText("Your phone stopped Homing. Tap to start sharing again.")
+                .setContentText("Tap to start sharing again.")
                 .setColor(0xFFF0388F.toInt())
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .build(),
         )
     }
+
+    fun clearStopped(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
 
     private const val CHANNEL_ID = "sharing_problems"
     private const val NOTIFICATION_ID = 2
@@ -81,13 +89,9 @@ class WatchdogReceiver : BroadcastReceiver() {
                     Watchdog.cancel(context)
                     return@launch
                 }
-                if (!LocationService.hasLocationPermission(context) && !LocationService.hasApproximatePermission(context)) return@launch
-                try {
-                    LocationService.start(context, reason = LocationService.REASON_WATCHDOG)
-                } catch (e: IllegalStateException) {
-                    // Android refused to start it from the background (ForegroundServiceStartNotAllowedException).
-                    Watchdog.notifyStopped(context)
-                }
+                Watchdog.startOrTell(context, LocationService.REASON_WATCHDOG)
+            } catch (e: Exception) {
+                // The database couldn't be read (storage full, say): tried again next time.
             } finally {
                 pending.finish()
             }

@@ -75,6 +75,17 @@ class UpdateEngine(
         var now = false
         var file: File? = null
         var problem: String? = null
+
+        /** Pieces, or whole files, that arrived wrong and were asked for again. */
+        var bad = 0
+
+        fun startOver() {
+            list.clear()
+            listAskedAt = 0
+            assembly = null
+            needed = 0
+            asked.clear()
+        }
     }
 
     private var send: ((WireMessage) -> Unit)? = null
@@ -128,9 +139,16 @@ class UpdateEngine(
         pump()
     }
 
-    /** Fetch [app] now, on mobile data if need be. */
+    /** Fetch [app] now, on mobile data if need be; or try again, if it went wrong. */
     fun getNow(app: String) = run {
-        gets[app]?.now = true
+        gets[app]?.let {
+            it.now = true
+            if (it.problem != null) {
+                it.problem = null
+                it.bad = 0
+                it.startOver()
+            }
+        }
         pump()
     }
 
@@ -206,8 +224,8 @@ class UpdateEngine(
             if (known.offer.version > offer.version) return
             if (known.offer.version == offer.version && known.offer.sha256.contentEquals(offer.sha256)) return pump()
         }
-        // An unfinished older version is no use now.
-        host.dir.listFiles()?.filter { it.name.startsWith("${offer.app}~") && it.name != partName(offer) }?.forEach { it.delete() }
+        // An unfinished older version is no use now. (A finished one can be installed until this one's ready.)
+        host.dir.listFiles()?.filter { it.name.startsWith("${offer.app}~") && it.name.endsWith(".part") && it.name != partName(offer) }?.forEach { it.delete() }
         gets[offer.app] = Get(offer, clean(offer.versionName))
         pump()
     }
@@ -225,7 +243,7 @@ class UpdateEngine(
             }
             if (host.dir.usableSpace < get.offer.size * 2) return fail(get, "Not enough space")
             val assembly = Assembly(File(host.dir, partName(get.offer)), get.list)
-            assembly.prepare(host.installedFile(get.offer.app))
+            runCatching { assembly.prepare(host.installedFile(get.offer.app)) }.onFailure { return fail(get, COULDNT_SAVE) }
             get.assembly = assembly
             get.needed = assembly.missingBytes
         }
@@ -236,7 +254,9 @@ class UpdateEngine(
         val get = gets[message.app]?.takeIf { it.offer.version == message.version } ?: return
         val assembly = get.assembly ?: return
         get.asked -= message.index
-        if (!assembly.put(message.index, message.data)) return fail(get, "Didn't arrive properly")
+        val right = runCatching { assembly.put(message.index, message.data) }.getOrElse { return fail(get, COULDNT_SAVE) }
+        // A damaged piece is simply asked for again, within reason.
+        if (!right && ++get.bad > MAX_BAD) return fail(get, "Didn't arrive properly")
         pump()
     }
 
@@ -275,14 +295,17 @@ class UpdateEngine(
         val part = File(host.dir, partName(offer))
         if (assembly.size != offer.size || !Chunks.sha256(part).contentEquals(offer.sha256)) {
             part.delete()
-            return fail(get, "Didn't arrive properly")
+            // Once more from the start; twice wrong isn't chance.
+            if (++get.bad > 1) return fail(get, "Didn't arrive properly")
+            return get.startOver()
         }
         host.check(offer.app, offer.version, part)?.let { problem ->
             part.delete()
             return fail(get, problem)
         }
         val file = File(host.dir, "${offer.app}~${offer.version}~${get.versionName}.apk")
-        if (!part.renameTo(file)) return fail(get, "Couldn't save it")
+        if (!part.renameTo(file)) return fail(get, COULDNT_SAVE)
+        host.dir.listFiles()?.filter { it.name.startsWith("${offer.app}~") && it.name != file.name }?.forEach { it.delete() }
         get.file = file
         publish()
         host.onReady(incoming(get))
@@ -301,7 +324,7 @@ class UpdateEngine(
             val (app, version, name) = file.name.removeSuffix(".apk").split('~').takeIf { it.size == 3 } ?: return@forEach
             val v = version.toLongOrNull() ?: return@forEach
             val have = installed[app]
-            if (have == null || v <= have) {
+            if (have == null || v <= have || v < (gets[app]?.offer?.version ?: 0)) {
                 file.delete()
             } else {
                 gets[app] = Get(WireMessage.UpdateOffer(app, v, name, file.length(), Chunks.sha256(file), 0), name).also { it.file = file }
@@ -315,6 +338,11 @@ class UpdateEngine(
         gets.values.removeAll { get ->
             val have = installed[get.offer.app]
             (have == null || have >= get.offer.version).also { if (it) { get.file?.delete(); File(host.dir, partName(get.offer)).delete() } }
+        }
+        // An older one that was ready, and has been installed while a newer one is on its way.
+        host.dir.listFiles()?.forEach { file ->
+            val (app, version) = file.name.split('~').takeIf { it.size == 3 } ?: return@forEach
+            if ((version.toLongOrNull() ?: return@forEach) <= (installed[app] ?: 0)) file.delete()
         }
     }
 
@@ -345,6 +373,8 @@ class UpdateEngine(
     companion object {
         private const val WINDOW = 12
         private const val ANSWER_MS = 60_000L
+        private const val MAX_BAD = 3
+        private const val COULDNT_SAVE = "Couldn't save it"
         private const val MAX_SIZE = 400L * 1024 * 1024
         private const val MAX_CHUNKS = 60_000
 

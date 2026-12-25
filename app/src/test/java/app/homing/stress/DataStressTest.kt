@@ -82,7 +82,8 @@ class DataStressTest {
         val now = System.currentTimeMillis()
         val store = DbPeerStore(w.context, w.dao)
         store.onLocation(WireMessage.Location(1, now + 3 * day, 51.5, -0.1, 5f, null, 80, "passive:network"))
-        store.onLocation(WireMessage.Location(2, now, 52.5, -1.1, 5f, null, 79, "gps"))
+        Thread.sleep(5)
+        store.onLocation(WireMessage.Location(2, System.currentTimeMillis(), 52.5, -1.1, 5f, null, 79, "gps"))
         assertEquals("The map shows the wrong-clock position, not the newest", 52.5, w.dao.latestPoint(LocationPointEntity.OWNER_PARTNER)!!.latitude, 0.01)
     }
 
@@ -93,10 +94,21 @@ class DataStressTest {
         val now = System.currentTimeMillis()
         w.dao.addPoint(LocationPointEntity(owner = "me", time = now, latitude = 51.5, longitude = -0.1, accuracyM = 5f, speedMps = null, batteryPercent = 80))
         w.dao.addOutbox(OutboxEntity(createdAt = now, body = WireMessage.Event(0, now, "sos_start").encode()))
-        val wrong = now + 365 * day
-        w.dao.deletePointsBefore(wrong - 30 * day)
-        w.dao.deleteOutboxBefore(wrong - 30 * day)
+        app.homing.location.Cleanup.run(w.dao, trueTime = now, now = now + 365 * day)
         assertTrue("History and unsent messages, including an SOS, are deleted", w.dao.latestPoint("me") != null && w.dao.outboxCount() == 1)
+    }
+
+    /** It still tidies up what's really old, but never drops an unsent message other than a location. */
+    @Test
+    fun b2d_oldHistoryStillGoes() = runBlocking {
+        val w = World()
+        val now = System.currentTimeMillis()
+        w.dao.addPoint(LocationPointEntity(owner = "me", time = now - 40 * day, latitude = 51.5, longitude = -0.1, accuracyM = 5f, speedMps = null, batteryPercent = 80))
+        w.dao.addOutbox(OutboxEntity(createdAt = now - 40 * day, body = WireMessage.Location(0, now - 40 * day, 51.5, -0.1, 5f, null, 80, "gps").encode()))
+        w.dao.addOutbox(OutboxEntity(createdAt = now - 40 * day, body = WireMessage.Place(0, "p", "Home", 51.5, -0.1, 100, 1, false).encode()))
+        app.homing.location.Cleanup.run(w.dao, trueTime = now, now = now)
+        assertEquals(null, w.dao.latestPoint("me"))
+        assertTrue(w.dao.pendingOutbox(10).map { WireMessage.decode(it.body) }.single() is WireMessage.Place)
     }
 
     /** Liv's clock is an hour fast. She renames a place, then Toby moves it. */
@@ -126,6 +138,35 @@ class DataStressTest {
             "timeline corrections".takeIf { w.dao.correction("c") == null }, "your own picture".takeIf { w.dao.picture(ItemStore.AVATAR_ME) == null },
         )
         assertTrue("Unpairing deleted $lost; the message only says you'll need to pair again", lost.isEmpty())
+    }
+
+    /** Liv's replacement phone: she's the same person, so her history here stays. */
+    @Test
+    fun a11c_aReplacementPhoneKeepsThePersonsHistory() = runBlocking {
+        val w = World()
+        DbPeerStore(w.context, w.dao).onLocation(WireMessage.Location(1, 100_000, 51.5, -0.1, 5f, null, 80, "gps"))
+        val repo = HomingRepository(w.dao)
+        repo.unpair()
+        val phone = app.homing.crypto.Identity.generate()
+        repo.confirmPairing(app.homing.pairing.PairingPayload.forIdentity(phone, " liv ", "07700 900002", app.homing.transport.OnionKeys.generate().address), "1")
+        assertNotNull(w.dao.latestPoint("partner"))
+    }
+
+    // --- PIN lock after a restart ---
+
+    @Test
+    fun b1c_restartingDoesntSkipThePinWait() = runBlocking {
+        val w = World()
+        w.lock("4826")
+        var uptime = 5 * day
+        val repo = HomingRepository(w.dao, uptime = { uptime })
+        repeat(8) { uptime += 60 * 60_000; repo.unlock("1111") }
+        val before = repo.lockoutRemainingMs()
+        uptime = 20_000 // just switched on
+        assertTrue(repo.unlock("3333") is HomingRepository.UnlockOutcome.LockedOut)
+        assertTrue(repo.lockoutRemainingMs() in 1..before)
+        uptime = before + 1
+        assertTrue(repo.unlock("4826") is HomingRepository.UnlockOutcome.Unlocked)
     }
 
     // --- Bad data from the other phone ---
@@ -172,6 +213,18 @@ class DataStressTest {
         assertTrue(MapFile.import(ByteArrayInputStream(good), good.size.toLong(), dir) {} is MapFile.Check.Valid)
         val result = MapFile.import(ByteArrayInputStream(good, 0, 1_000_000), good.size.toLong(), dir) {}
         assertEquals("Reported as $result, and the good map is gone", good.size.toLong(), MapFile.location(dir).length())
+        dir.deleteRecursively()
+    }
+
+    /** The provider doesn't say how big the file is; the map itself does. */
+    @Test
+    fun b7b_aHalfCopiedMapOfUnknownSizeIsNoticed() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "map-${System.nanoTime()}").also { it.mkdirs() }
+        val map = mapBytes(3_000_000)
+        ByteBuffer.wrap(map).order(ByteOrder.LITTLE_ENDIAN).putLong(56, 1_000).putLong(64, 2_999_000)
+        assertTrue(MapFile.import(ByteArrayInputStream(map, 0, 2_000_000), -1, dir) {} is MapFile.Check.Invalid)
+        assertTrue(!MapFile.location(dir).exists())
+        assertTrue(MapFile.import(ByteArrayInputStream(map), -1, dir) {} is MapFile.Check.Valid)
         dir.deleteRecursively()
     }
 

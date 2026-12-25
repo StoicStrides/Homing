@@ -14,11 +14,15 @@ import app.homing.R
 import app.homing.data.EventEntity
 import app.homing.data.HomingDatabase
 import app.homing.data.LocationPointEntity
+import app.homing.data.SafetyStateEntity
 import app.homing.data.SafetyStore
+import app.homing.data.SpareSpace
 import app.homing.location.LocationService
 import app.homing.transport.SmsLink
 import app.homing.transport.SmsPayload
 import app.homing.ui.MainActivity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * What happens on this phone when the partner's phone reports a safety event, whether it arrived over
@@ -30,6 +34,14 @@ object PartnerAlerts {
     const val KIND_DURESS = EventEntity.TYPE_DURESS
     const val KIND_LAST_GASP = "last_gasp"
 
+    /** The reply to an SOS when this phone's notifications are off, so no alarm could show. */
+    const val KIND_SOS_MUTED = "sos_muted"
+
+    /** Location stopped on the other phone, without it being paused. */
+    const val KIND_LOCATION_OFF = "location_off"
+
+    private val lock = Mutex()
+
     private const val CHANNEL_SOS = "partner_sos"
     private const val CHANNEL_ALERTS = "partner_alerts"
     private const val CHANNEL_INFO = "partner_info"
@@ -39,18 +51,33 @@ object PartnerAlerts {
 
     /** Anything at all arrived from the partner's phone. */
     suspend fun heard(context: Context, at: Long = System.currentTimeMillis()) {
-        SafetyStore.update(context) { if (at > it.partnerLastHeardAt) it.copy(partnerLastHeardAt = at) else it }
+        // (A time still to come was saved while this phone's clock was wrong.)
+        SafetyStore.update(context) {
+            if (at > it.partnerLastHeardAt || it.partnerLastHeardAt > at + 60_000) it.copy(partnerLastHeardAt = at) else it
+        }
     }
 
-    /** A safety or sharing event from the partner. Returns false if it was already handled. */
-    suspend fun onEvent(context: Context, kind: String, time: Long): Boolean {
+    /**
+     * A safety or sharing event from the partner. Returns false if it was already handled, or is over.
+     * [sosStartedAt] is when the SOS it belongs to began, where the message says so (texts do).
+     *
+     * It's logged only once it's been handled: if Homing is stopped half way, it's handled again, not lost.
+     */
+    suspend fun onEvent(context: Context, kind: String, time: Long, sosStartedAt: Long = 0): Boolean = lock.withLock {
         val dao = HomingDatabase.get(context).dao()
+        // Nothing from a phone marked lost is trusted: whoever has it now could be sending it.
+        if (LostPhone.isLost(dao.partner())) {
+            if (LostPhone.isErasing(kind)) LostPhone.onErasing(context, kind)
+            return false
+        }
         if (LostPhone.isEraseRequest(kind)) {
             LostPhone.onEraseRequest(context, kind)
             return true
         }
-        // Nothing from a phone marked lost is trusted: whoever has it now could be sending it.
-        if (LostPhone.isLost(dao.partner())) return false
+        if (SmsLink.isCatchUp(kind)) {
+            SmsLink.onCatchUp(context, kind)
+            return true
+        }
         // Map open on the other phone: frequent and short-lived, so not logged as an event.
         if (Watch.isWatch(kind)) {
             if (dao.sharingState()?.paused != true) Watch.onPartner(context, kind)
@@ -59,24 +86,31 @@ object PartnerAlerts {
         val at = SafetyStore.wholeSecond(time)
         val type = "partner_$kind"
         if (dao.countEvents(type, at) > 0) return false
+        val new = when {
+            (kind == KIND_SOS_START || kind == KIND_DURESS) && SafetyStore.get(context).let { isOver(it, at) || isOver(it, sosStartedAt) } -> false
+            Find.isRequest(kind) -> true.also { Find.onRequest(context, kind) }
+            WalkController.isWalkEvent(kind) -> true.also { WalkController.onPartnerEvent(context, kind, at) }
+            app.homing.places.PlaceStore.isPlaceEvent(kind) -> true.also { app.homing.places.PlaceStore.onPartnerEvent(context, kind, at) }
+            else -> true.also { act(context, kind, at, sosStartedAt) }
+        }
         dao.addEvent(EventEntity(type = type, createdAt = at, sent = true))
         app.homing.widget.PartnerWidget.refresh(context, force = true)
-        if (Find.isRequest(kind)) {
-            Find.onRequest(context, kind)
-            return true
-        }
-        if (WalkController.isWalkEvent(kind)) {
-            WalkController.onPartnerEvent(context, kind, at)
-            return true
-        }
-        if (app.homing.places.PlaceStore.isPlaceEvent(kind)) {
-            app.homing.places.PlaceStore.onPartnerEvent(context, kind, at)
-            return true
-        }
+        return new
+    }
+
+    /** Whether something sent at [time] belongs to the partner's last SOS, which has ended. */
+    private fun isOver(state: SafetyStateEntity, time: Long) = time != 0L && state.partnerSosOverTo != 0L &&
+        (time == state.partnerSosOverFrom || time > state.partnerSosOverFrom && time < state.partnerSosOverTo)
+
+    private suspend fun act(context: Context, kind: String, at: Long, sosStartedAt: Long) {
+        val dao = HomingDatabase.get(context).dao()
         val name = dao.partner()?.displayName ?: "Your partner"
         when (kind) {
             KIND_SOS_START, KIND_DURESS -> {
                 val duress = kind == KIND_DURESS
+                // The alarm comes first: nothing that can fail may stop it.
+                SpareSpace.release(context)
+                alarm(context, name, duress)
                 SafetyStore.update(context) {
                     it.copy(
                         partnerSosActive = true,
@@ -84,12 +118,22 @@ object PartnerAlerts {
                         partnerSosDuress = it.partnerSosDuress || duress,
                     )
                 }
-                alarm(context, name, duress)
+                if (!canAlert(context)) SosController.queue(context, KIND_SOS_MUTED, at)
                 LocationService.kickLink()
             }
+            KIND_SOS_MUTED -> SafetyStore.update(context) {
+                if (it.sosActive && at == it.sosStartedAt) it.copy(sosDeliveredAt = System.currentTimeMillis(), sosDeliveredVia = VIA_MUTED) else it
+            }
+            KIND_LOCATION_OFF -> info(context, "$name's location is off", "Their phone stopped sharing. SOS still works.")
             KIND_SOS_END -> {
-                val wasDuress = SafetyStore.get(context).partnerSosDuress
-                SafetyStore.update(context) { it.copy(partnerSosActive = false, partnerSosDuress = false) }
+                val before = SafetyStore.get(context)
+                val wasDuress = before.partnerSosDuress
+                // A late text ending an earlier SOS doesn't end one started since.
+                if (before.partnerSosActive && sosStartedAt != 0L && sosStartedAt < before.partnerSosStartedAt && at < before.partnerSosStartedAt) return
+                val from = if (sosStartedAt != 0L) sosStartedAt else if (before.partnerSosActive) before.partnerSosStartedAt else at
+                SafetyStore.update(context) {
+                    it.copy(partnerSosActive = false, partnerSosDuress = false, partnerSosOverFrom = minOf(from, at), partnerSosOverTo = at)
+                }
                 manager(context).cancel(ID_SOS)
                 info(
                     context, "$name ended their SOS",
@@ -105,46 +149,49 @@ object PartnerAlerts {
                 )
             }
         }
-        return true
     }
 
     /** An emergency text from the partner, already decrypted and checked. */
     suspend fun onText(context: Context, payload: SmsPayload) {
         val dao = HomingDatabase.get(context).dao()
-        if (payload.kind == SmsPayload.Kind.WIPE) return LostPhone.onEraseText(context, payload)
         if (payload.kind == SmsPayload.Kind.ACK) LostPhone.onConfirmed(context, textRef = payload.ref)
         if (LostPhone.isLost(dao.partner())) return
-        heard(context)
-        if (payload.hasLocation) {
-            dao.addPoint(
-                LocationPointEntity(
-                    owner = LocationPointEntity.OWNER_PARTNER, time = payload.time,
-                    latitude = payload.latitude!!, longitude = payload.longitude!!,
-                    accuracyM = payload.accuracyM.toFloat(), speedMps = null,
-                    batteryPercent = payload.batteryPercent.coerceAtLeast(0), source = SOURCE_TEXT,
-                ),
-            )
+        if (payload.kind == SmsPayload.Kind.WIPE) return LostPhone.onEraseText(context, payload)
+        // Neither of these may stop an alarm.
+        runCatching { heard(context) }
+        if (payload.hasLocation && app.homing.location.LocationPolicy.onEarth(payload.latitude!!, payload.longitude!!)) {
+            runCatching {
+                dao.addPoint(
+                    LocationPointEntity(
+                        owner = LocationPointEntity.OWNER_PARTNER, time = minOf(payload.time, System.currentTimeMillis()),
+                        latitude = payload.latitude, longitude = payload.longitude,
+                        accuracyM = payload.accuracyM.toFloat(), speedMps = null,
+                        batteryPercent = payload.batteryPercent.coerceAtLeast(0), source = SOURCE_TEXT,
+                    ),
+                )
+            }
         }
         when (payload.kind) {
             SmsPayload.Kind.SOS_START -> if (onEvent(context, KIND_SOS_START, payload.time)) acknowledge(context, payload.time)
-            SmsPayload.Kind.DURESS -> if (onEvent(context, KIND_DURESS, payload.time)) acknowledge(context, payload.time)
+            SmsPayload.Kind.DURESS -> if (onEvent(context, KIND_DURESS, payload.time, sosStartedAt = payload.ref)) acknowledge(context, payload.time)
             // An update during an SOS: if the start never arrived, this starts it.
             SmsPayload.Kind.SOS -> if (!SafetyStore.get(context).partnerSosActive && onEvent(context, KIND_SOS_START, payload.ref)) acknowledge(context, payload.ref)
-            SmsPayload.Kind.SOS_END -> onEvent(context, KIND_SOS_END, payload.time)
+            SmsPayload.Kind.SOS_END -> onEvent(context, KIND_SOS_END, payload.time, sosStartedAt = payload.ref)
             SmsPayload.Kind.LAST_GASP -> onEvent(context, KIND_LAST_GASP, payload.time)
             SmsPayload.Kind.TEST -> {
-                acknowledge(context, payload.time)
+                acknowledge(context, payload.time, alarm = false)
                 val name = dao.partner()?.displayName ?: "your partner"
                 info(context, "Test text from $name received", "Emergency texts work between your phones.")
             }
             SmsPayload.Kind.WIPE -> Unit
-            SmsPayload.Kind.ACK -> {
+            SmsPayload.Kind.ACK, SmsPayload.Kind.ACK_MUTED -> {
                 val ref = payload.ref
+                val via = if (payload.kind == SmsPayload.Kind.ACK) VIA_TEXT else VIA_MUTED
                 val now = System.currentTimeMillis()
                 SafetyStore.update(context) {
                     when {
                         it.sosActive && ref == it.sosStartedAt && it.sosDeliveredAt == 0L ->
-                            it.copy(sosDeliveredAt = now, sosDeliveredVia = VIA_TEXT)
+                            it.copy(sosDeliveredAt = now, sosDeliveredVia = via)
                         ref == it.testTextSentAt -> it.copy(testTextConfirmedAt = now)
                         else -> it
                     }
@@ -165,8 +212,16 @@ object PartnerAlerts {
         }
     }
 
-    private suspend fun acknowledge(context: Context, ref: Long) {
-        SmsLink.send(context, SmsPayload(SmsPayload.Kind.ACK, time = System.currentTimeMillis(), ref = ref))
+    /** Whether an SOS alarm can show on this phone at all. */
+    fun canAlert(context: Context): Boolean {
+        val manager = manager(context)
+        return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_SOS)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** Confirms a text arrived. An SOS that couldn't sound its alarm is confirmed as just that. */
+    private suspend fun acknowledge(context: Context, ref: Long, alarm: Boolean = true) {
+        val kind = if (!alarm || canAlert(context)) SmsPayload.Kind.ACK else SmsPayload.Kind.ACK_MUTED
+        SmsLink.send(context, SmsPayload(kind, time = System.currentTimeMillis(), ref = ref))
     }
 
     /** Loud, insistent alert: the partner may need help. Repeats its sound until opened. */
@@ -266,4 +321,7 @@ object PartnerAlerts {
     const val SOURCE_TEXT = "text"
     const val VIA_INTERNET = "internet"
     const val VIA_TEXT = "text"
+
+    /** It arrived, but the partner's notifications are off. */
+    const val VIA_MUTED = "muted"
 }

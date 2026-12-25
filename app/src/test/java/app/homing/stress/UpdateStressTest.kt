@@ -102,11 +102,39 @@ class UpdateStressTest {
             if (m is WireMessage.UpdateChunk && !damaged) { damaged = true; WireMessage.UpdateChunk(m.app, m.version, m.index, m.data.copyOf().also { it[0] = (it[0] + 1).toByte() }) } else m
         }
         toby.link(liv, change); liv.link(toby); work(liv, toby)
-        assertEquals(Incoming.Stage.FAILED, liv.engine.state.value.incoming.single().stage)
-        // A day of being connected, a reconnection, and pressing Get now.
-        repeat(1440) { time += 60_001; liv.engine.tick(); toby.engine.tick(); work(liv, toby) }
-        toby.link(liv); liv.link(toby); liv.engine.getNow("app.homing"); work(liv, toby)
+        repeat(5) { time += 60_001; liv.engine.tick(); toby.engine.tick(); work(liv, toby) }
         assertEquals("Never fetched again until Homing restarts", 1, liv.ready.size)
+    }
+
+    /** Every piece arrives damaged, until Try again is pressed. */
+    @Test
+    fun b17b_itGivesUpInTheEndAndTryAgainWorks() {
+        val liv = Phone("liv").has("app.homing", 1, old).start()
+        val toby = Phone("toby").has("app.homing", 2, new).start()
+        var damaging = true
+        toby.link(liv) { m -> if (m is WireMessage.UpdateChunk && damaging) WireMessage.UpdateChunk(m.app, m.version, m.index, ByteArray(m.data.size)) else m }
+        liv.link(toby); work(liv, toby)
+        repeat(60) { time += 60_001; liv.engine.tick(); toby.engine.tick(); work(liv, toby) }
+        assertEquals(Incoming.Stage.FAILED, liv.engine.state.value.incoming.single().stage)
+        assertTrue(toby.chunkBytes < new.size)
+        damaging = false
+        liv.engine.getNow("app.homing"); work(liv, toby)
+        assertTrue(liv.ready.single().file!!.readBytes().contentEquals(new))
+    }
+
+    /** The older one that was ready is installed while a newer one is still arriving. */
+    @Test
+    fun b10b_anInstalledUpdateIsClearedAway() {
+        val liv = Phone("liv").has("app.homing", 1, old).start()
+        val toby = Phone("toby").has("app.homing", 2, new).start()
+        toby.link(liv); liv.link(toby); work(liv, toby)
+        val second = liv.ready.single().file!!
+        toby.has("app.homing", 3, newer); toby.engine.tick()
+        work(liv, toby) { liv.engine.state.value.incoming.any { it.version == 3L } }
+        liv.has("app.homing", 2, new); liv.engine.tick(); work(liv, toby)
+        assertTrue(!second.exists())
+        assertEquals(3L, liv.ready.last().version)
+        assertEquals(listOf(liv.ready.last().file), liv.dir.listFiles()!!.toList())
     }
 
     /** Killed half way, then restarted: carries on and ends with the right file. */

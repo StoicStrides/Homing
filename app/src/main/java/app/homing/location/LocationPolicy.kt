@@ -74,6 +74,9 @@ class LocationPolicy(
         const val MOVING_INTERVAL_MS = 90_000L
         const val STILL_INTERVAL_MS = 15 * 60_000L
 
+        /** Whether a position can exist at all. */
+        fun onEarth(latitude: Double, longitude: Double) = latitude in -90.0..90.0 && longitude in -180.0..180.0
+
         /** Great-circle distance in metres. */
         fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_000.0
@@ -102,7 +105,12 @@ object FixFilter {
     const val MAX_SEED_AGE_MS = 6 * 60 * 60_000L
 
     fun shouldStore(fix: Fix, lastStoredTime: Long?): Boolean =
-        fix.accuracyM <= MAX_STORED_ACCURACY_M && (lastStoredTime == null || fix.time > lastStoredTime)
+        fix.accuracyM <= MAX_STORED_ACCURACY_M && (lastStoredTime == null || fix.time > lastStoredTime || lastWasFuture(fix, lastStoredTime))
+
+    /** Far behind the last one kept: that one was stamped while the phone's clock was wrong. */
+    fun lastWasFuture(fix: Fix, lastStoredTime: Long?) = lastStoredTime != null && lastStoredTime - fix.time > WRONG_CLOCK_MS
+
+    const val WRONG_CLOCK_MS = 10 * 60_000L
 
     fun affectsPolicy(fix: Fix): Boolean = fix.accuracyM <= MAX_POLICY_ACCURACY_M
 

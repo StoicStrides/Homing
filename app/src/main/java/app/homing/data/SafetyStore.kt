@@ -15,8 +15,10 @@ object SafetyStore {
     fun flow(context: Context): Flow<SafetyStateEntity> =
         HomingDatabase.get(context).dao().safetyStateFlow().map { it ?: SafetyStateEntity() }
 
-    suspend fun update(context: Context, change: (SafetyStateEntity) -> SafetyStateEntity): SafetyStateEntity = lock.withLock {
-        val dao = HomingDatabase.get(context).dao()
+    suspend fun update(context: Context, change: (SafetyStateEntity) -> SafetyStateEntity): SafetyStateEntity =
+        update(HomingDatabase.get(context).dao(), change)
+
+    suspend fun update(dao: HomingDao, change: (SafetyStateEntity) -> SafetyStateEntity): SafetyStateEntity = lock.withLock {
         val before = dao.safetyState() ?: SafetyStateEntity()
         val after = change(before)
         if (after != before) dao.saveSafetyState(after)

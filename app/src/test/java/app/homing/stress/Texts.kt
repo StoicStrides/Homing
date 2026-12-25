@@ -50,6 +50,9 @@ class OtherPhone(private val w: World) {
 
     fun opens(packet: ByteArray): SmsPayload? = here { SmsLink.open(w.context, packet) }
 
+    /** What it tells the first phone about the texts it's had. */
+    fun catchUp(): String = here { SmsLink.catchUpKind(w.context)!! }
+
     /** Scans the first phone's code again, as pairing asks for. */
     fun scansAgain(other: World) = here {
         HomingRepository(db.dao()).confirmPairing(PairingPayload.forIdentity(other.me, "Toby", "+447700900001", OnionKeys.generate().address), "0")

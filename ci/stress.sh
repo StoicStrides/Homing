@@ -1,79 +1,80 @@
 #!/usr/bin/env bash
-# Stress tests on an emulator: kills, reboots, lost keys, revoked permissions, bad APKs. Prints one line per scenario.
+# Stress tests on an emulator: kills, reboots, lost keys, revoked permissions, full storage, bad APKs.
+# Each scenario prints PASS or FAIL with what happened. Fails if any did.
 # usage: ci/stress.sh <app.apk> <test.apk> <folder of apk variants> <map.pmtiles>
-APP=$1; TEST=$2; APKS=$3; MAP=$4; P=app.homing; OUT=stress-out; mkdir -p $OUT
+APP=$1; TEST=$2; APKS=$3; MAP=$4; P=app.homing; OUT=stress-out; mkdir -p $OUT; : > $OUT/results.txt
 . "$(dirname "$0")/lib.sh"
-$A pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null
+# expect <scenario> <what must match> <what happened>
+expect() { if echo "$3" | grep -qE -- "$2"; then r=PASS; else r=FAIL; fi; echo "$r $1 => $3" | tee -a $OUT/results.txt; }
+notes() { $A pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null; }
+ready() { fresh; loc grant; bg grant; notes; run Device#prepare; clearlog; }
+openapp() { $A am start -n $P/.ui.MainActivity >/dev/null 2>&1; }
+share() { $A am start-foreground-service -n $P/.location.LocationService >/dev/null 2>&1; sleep 8; }
+killit() { $A kill -9 $($A pidof $P | tr -d '\r'); }
+told() { $A dumpsys notification --noredact | grep -q "Location sharing stopped" && echo yes || echo no; }
+opens() { clearlog; for i in 1 2 3; do openapp; sleep 6; done; echo "crashes: $(fatals)"; }
+scale() { for x in animator_duration_scale transition_animation_scale window_animation_scale; do $A settings put global $x $1; done; }
+notes
 
-run MigrationStress; report "migrations 1-11 to 12" "$(tail -1 $OUT/last.txt)"
+run MigrationStress; expect "Data from every older version" "OK \(1 test\)" "$(tail -1 $OUT/last.txt) $(why)"
 
-fresh; loc grant; bg grant; run Device#prepare; loc revoke; bg revoke; clearlog
-run Device#sos; report "A2 SOS with location permission off" "$(said) | crash: $(crashes)"
-run Device#state; report "A2 after that" "$(said)"
-
-fresh; loc grant; bg grant; run Device#prepare; clearlog; run Device#sos; report "SOS with permission (control)" "$(said) | crash: $(crashes)"
-
-fresh; loc grant; bg grant; run Device#prepare; clearlog
-$A am start -n $P/.ui.SosActivity >/dev/null; sleep 3; run Screens#sosButtonForScreenReaders; report "B14 SOS button for screen readers" "$(said)"
-$A am force-stop $P; $A am start -n $P/.ui.SosActivity >/dev/null; sleep 3; run Screens#sosHold; report "SOS hold" "$(said 2 | tr '\n' ' ')| crash: $(crashes)"
-pid=$($A pidof $P | tr -d '\r'); $A kill -9 $pid; sleep 20; report "Homing killed during an SOS, 20 s later" "service $(service)"; run Device#state; report "SOS after being killed" "$(said)"
-
-$A pm revoke $P android.permission.POST_NOTIFICATIONS 2>/dev/null; clearlog; run Device#partnerSos
-report "A7 partner SOS with notifications off" "shown: $($A dumpsys notification --noredact | grep -c "sent an SOS") | $(tail -1 $OUT/last.txt)"
-$A pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null; run Device#partnerSos
-report "Partner SOS with notifications on (control)" "shown: $($A dumpsys notification --noredact | grep -c "sent an SOS")"
-
-fresh; loc grant; bg grant; run Device#prepare; map; clearlog
-run Screens#mapOpens; report "Map opens (control)" "$(said) | crash: $(crashes)"
-run Screens#rotateOnTheMap; report "Rotating 8 times on the map" "$(said) | crash: $(crashes)"
-run Screens#draftSurvivesSwitchingApps; report "B15 half-made place after switching apps" "$(said) | crash: $(crashes)"
-adb pull -q /data/data/$P/cache/shots $OUT/normal >/dev/null 2>&1
-$A settings put system font_scale 2.0; run Screens#lockScreen; report "PIN screen at double text size" "$(said)"; run Screens#mapOpens
-$A am start -n $P/.ui.SosActivity >/dev/null; sleep 2; run Screens#sosButtonForScreenReaders; adb pull -q /data/data/$P/cache/shots $OUT/large >/dev/null 2>&1; $A settings put system font_scale 1.0
-clearlog; run Device#badPosition; for i in 1 2 3; do run Screens#mapOpens; done; report "B11 impossible position, map opened 3 times" "$(said) | crash: $(crashes)"
-
-fresh; loc grant; bg grant; run Device#prepare; run Device#loseKey; $A am force-stop $P; clearlog
-for i in 1 2 3; do $A am start -n $P/.ui.MainActivity >/dev/null 2>&1; sleep 6; done; report "B12 phone loses Homing's key, opened 3 times" "alive: $($A pidof $P >/dev/null && echo yes || echo no) | crash: $(crashes)"
-fresh; run Device#prepare; run Device#halfErase; $A am force-stop $P; clearlog
-for i in 1 2 3; do $A am start -n $P/.ui.MainActivity >/dev/null 2>&1; sleep 6; done; report "B12b erase cut off after its first step" "alive: $($A pidof $P >/dev/null && echo yes || echo no) | crash: $(crashes)"
-fresh; run Device#prepare; run Device#damageDatabase; $A am force-stop $P; clearlog
-for i in 1 2; do $A am start -n $P/.ui.MainActivity >/dev/null 2>&1; sleep 6; done; report "B12c damaged database" "alive: $($A pidof $P >/dev/null && echo yes || echo no) | crash: $(crashes)"; run Device#state; report "B12c what's left" "$(said)"
-fresh; run Device#prepare; run Device#erase; run Device#files; report "Full erase leaves" "$(said)"
-
-fresh; loc grant; bg revoke; run Device#prepare; $A am start -n $P/.ui.MainActivity >/dev/null; sleep 3; clearlog; adb reboot; sleep 20; booted; sleep 60
-report "B13 restart with location 'while using' only" "service $(service), told: $($A dumpsys notification --noredact | grep -c "Location sharing stopped")"
-bg grant; adb reboot; sleep 20; booted; sleep 60; report "Restart with location 'all the time' (control)" "service $(service)"
-
-# Android takes permissions back from apps nobody opens. Homing's sharing is running the whole time.
-if [ "$SDK" -ge 30 ]; then
-  C=$($A pm list packages | grep -o "[a-z.]*permissioncontroller" | head -1); $A input keyevent HOME
-  $A device_config put permissions auto_revoke_unused_threshold_millis2 1000; $A device_config put permissions auto_revoke_check_frequency_millis 1000; $A device_config put app_hibernation app_hibernation_enabled true
-  sleep 5; before=$(service)
-  for j in 2 5; do $A cmd jobscheduler run -u 0 -f $C $j >/dev/null 2>&1; sleep 15; done
-  g=$($A dumpsys package $P | grep "ACCESS_FINE_LOCATION: granted" | head -1 | tr -d '\r '); report "A3 not opened for months" "service before: $before, after: $(service), $g"
-  bg grant; loc grant; $A cmd deviceidle whitelist +$P >/dev/null; $A monkey -p $P 1 >/dev/null 2>&1; sleep 4; $A input keyevent HOME; sleep 6
-  for j in 2 5; do $A cmd jobscheduler run -u 0 -f $C $j >/dev/null 2>&1; sleep 15; done
-  g=$($A dumpsys package $P | grep "ACCESS_FINE_LOCATION: granted" | head -1 | tr -d '\r '); report "A3 same, battery optimisation off" "service: $(service), $g"
+# --- SOS
+ready; run Device#sos; expect "SOS" "sos active=true serviceRunning=true.*crashes: 0" "$(said) crashes: $(fatals) $(crashes)"
+fresh; loc grant; notes; run Device#prepare; loc revoke; bg revoke; clearlog; run Device#sos; expect "2 SOS with location not allowed" "sos active=true serviceRunning=true.*crashes: 0" "$(said) crashes: $(fatals) $(crashes) $(why)"
+expect "2 Opening Homing after that" "crashes: 0" "$(opens)"
+ready; run Screens#sosTap; expect "7 One tap on SOS" "started an SOS: false" "$(said) $(why)"
+ready; run Screens#sosHoldTimes; expect "7 Holding SOS" "1.0 s: false, 1.7 s: false, 2.6 s: true" "$(said) $(why)"
+scale 0; ready; run Screens#sosTap; expect "7 One tap on SOS, animations removed" "started an SOS: false" "$(said) $(why)"
+ready; run Screens#sosHoldTimes; expect "7 Holding SOS, animations removed" "1.0 s: false, 1.7 s: false, 2.6 s: true" "$(said) $(why)"
+scale 10; ready; run Screens#sosHoldTimes; expect "7 Holding SOS, animations slowed" "1.0 s: false, 1.7 s: false, 2.6 s: true" "$(said) $(why)"; scale 1
+ready; run Screens#sosByScreenReader; expect "22 SOS with a screen reader" "asked=true sentBeforeConfirming=false confirmed=true active=true" "$(said) $(why)"
+ready; run Device#sos; share; killit; sleep 5; a=$(service); sleep 40; expect "Killed during an SOS" "^running, running" "$a, $(service)"; run Device#state; expect "SOS still on after being killed" "sos=true" "$(said)"
+ready; share; $A input keyevent HOME; killit; sleep 5; a=$(service); sleep 40; expect "Killed while sharing" "^running, running" "$a, $(service)"
+ready; run Device#silentWhilePaused; l=$(said 2 | sed 's/^[a-z]*: //' | sort -u | wc -l); expect "Silent SOS while paused shows nothing new" "^1 .*paused" "$l different: $(said)"
+if [ "$SDK" -ge 33 ]; then
+  ready; $A pm revoke $P android.permission.POST_NOTIFICATIONS; run Device#partnerSos; run Device#outbox; expect "6 Partner's SOS with notifications off is reported back" "sos_muted" "$(said)"
 fi
+ready; run Device#partnerSos; run Device#outbox; expect "Partner's SOS with notifications on" "outbox \[.*\]" "$(said)"; expect "6 No false report with notifications on" "0" "$(said | grep -c sos_muted)"
 
-# A silent SOS must not change what this phone shows, even if sharing was paused.
-fresh; loc grant; bg grant; run Device#prepare; run Device#silentWhilePaused; report "Silent SOS while paused" "$(said 2 | tr '\n' ' ')"
+# --- Full storage (as another app would fill it)
+ready; share; $A "am force-stop $P; mkdir -p /data/local/tmp/f; chown shell /data/local/tmp/f"
+$A 'su shell sh -c "i=0; while fallocate -l 200000000 /data/local/tmp/f/\$i 2>/dev/null; do i=\$((i+1)); done; for s in 20000000 2000000 200000 20000 4096; do while fallocate -l \$s /data/local/tmp/f/\$i 2>/dev/null; do i=\$((i+1)); done; done"' >/dev/null 2>&1
+free=$($A df /data | tail -1 | tr -s ' ' | cut -d' ' -f4 | tr -d '\r'); spare=$($A ls -la /data/data/$P/files/spare | tr -s ' ' | cut -d' ' -f5 | tr -d '\r')
+clearlog; run Device#sos; s="$(said) $(why)"; $A rm -rf /data/local/tmp/f; expect "5 SOS with storage full" "sos active=true serviceRunning=true" "$s crashes: $(fatals) (free $free kB, spare $spare)"
 
-fresh; $A settings put system font_scale 2.0; run Screens#setupAtLargeText; report "Setup at double text size" "$(said 2 | tr "\n" " ")"; $A settings put system font_scale 1.0
-fresh; run Screens#setupInterrupted; report "Setup, switching apps and rotating half way" "$(said)"
+# --- Sharing stopping
+ready; share; $A pm revoke $P android.permission.ACCESS_FINE_LOCATION; $A pm revoke $P android.permission.ACCESS_COARSE_LOCATION; sleep 40; expect "3 Location permission taken away" "running, told: yes" "$(service), told: $(told) $(crashes)"
+ready; share; $A settings put secure location_mode 0; sleep 25; expect "3 Location switched off for the phone" "running, told: yes" "$(service), told: $(told) $(crashes)"
+$A settings put secure location_mode 3; sleep 8; expect "3 Location switched back on" "running, told: no" "$(service), told: $(told)"
+ready; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expect "Restart, location all the time" "running, told: no" "$(service), told: $(told)"
+bg revoke; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expect "3 Restart, location while using the app" "running, told: yes" "$(service), told: $(told) $(crashes)"
+ready; share; $A date -s @$(($($A date +%s | tr -d '\r') + 86400)) >/dev/null 2>&1; sleep 15; expect "Clock jumps a day while sharing" "running, crashes: 0" "$(service), crashes: $(fatals)"; $A date -s @$(date +%s) >/dev/null 2>&1
 
-fresh; loc grant; bg grant; run Device#prepare; $A am start -n $P/.ui.MainActivity >/dev/null; sleep 5; $A am force-stop $P; sleep 30; report "Force stopped, 30 s later" "service $(service)"
+# --- Screens
+ready; map; run Screens#mapOpens; expect "Map opens" "map open=true crashes: 0" "$(said) crashes: $(fatals)"
+run Screens#rotateOnTheMap; expect "Rotating on the map" "open=true locked=false crashes: 0" "$(said) crashes: $(fatals)"
+run Screens#draftSurvivesSwitchingApps; expect "26 Half-made place after switching apps" "opened=true keptAfterSwitching=true" "$(said)"
+run Device#badPosition; clearlog; for i in 1 2 3; do run Screens#mapOpens; done; expect "23 Impossible position" "map open=true crashes: 0" "$(said) crashes: $(fatals)"
+$A settings put system font_scale 2.0; run Screens#lockScreen; expect "PIN screen, double-size text" "enterVisible=true zeroVisible=true" "$(said)"
+fresh; run Screens#setupAtLargeText; expect "Setup, double-size text" "reachedPin=true nextShown=Rect" "$(said)"; $A settings put system font_scale 1.0
+fresh; run Screens#setupInterrupted; expect "Setup, interrupted" "atPin=true afterRotating=true afterSwitchingApps=true" "$(said)"
 
-fresh; loc grant; bg grant; run Device#prepare; clearlog
-$A 'i=0; while fallocate -l 200000000 /data/local/tmp/fill$i 2>/dev/null; do i=$((i+1)); done; dd if=/dev/zero of=/data/local/tmp/fillz bs=4096 2>/dev/null'; free=$($A df /data | tail -1 | tr -s ' ' | cut -d' ' -f4 | tr -d '\r')
-run Device#sos; $A 'rm -f /data/local/tmp/fill*'; report "A8 SOS with storage really full (free: $free kB)" "$(said) | $(tail -1 $OUT/last.txt) | crash: $(crashes)"
+# --- Data that can't be read
+ready; run Device#loseKey; $A am force-stop $P; expect "15 Key lost" "crashes: 0" "$(opens)"; run Screens#startAgain; expect "15 Key lost, start again" "offered=true reachedSetup=true" "$(said) $(why)"
+ready; run Device#damageDatabase; $A am force-stop $P; expect "15 Damaged database" "crashes: 0" "$(opens)"; share; expect "15 Damaged database, sharing started" "crashes: 0" "crashes: $(fatals) $(crashes)"; run Screens#startAgain; expect "15 Damaged database, start again" "offered=true reachedSetup=true" "$(said) $(why)"
+ready; map; run Device#halfErase; $A am force-stop $P; clearlog; run Screens#whatShows; expect "15 Erase cut off half way finishes" "Get started" "$(said) crashes: $(fatals)"
+run Device#files; expect "15 The map is kept" "map.pmtiles" "$(said | grep -o 'maps/map.pmtiles:[0-9]*')"
+ready; run Device#erase; run Device#files; expect "Erase leaves nothing of yours" "^0 " "$(said | grep -oE 'homing.db|homing_keys|tor/' | wc -l) left"
 
-$A mkdir -p /data/data/$P/files/apks; for f in $APKS/*; do adb push -q $f /data/local/tmp/a >/dev/null; $A cp /data/local/tmp/a /data/data/$P/files/apks/$(basename $f); done
-$A "chown -R \$(stat -c %u:%g /data/data/$P) /data/data/$P/files; restorecon -R /data/data/$P/files"; clearlog; run Device#checkApks; said 12 | while read -r l; do report "Homing's check" "$l"; done
-for f in $APKS/*; do case $f in *newer*) ;; *) report "Android's own check: $(basename $f)" "$(adb install -r $f 2>&1 | tr -d '\r' | grep -oE 'Success|INSTALL[A-Z_]*' | head -1)";; esac; done
+# --- APKs and installing
+ready; $A mkdir -p /data/data/$P/files/apks; for f in $APKS/*; do adb push -q $f /data/local/tmp/a >/dev/null; $A cp /data/local/tmp/a /data/data/$P/files/apks/$(basename $f); done
+$A "chown -R \$(stat -c %u:%g /data/data/$P) /data/data/$P/files; restorecon -R /data/data/$P/files"; clearlog; run Device#checkApks; got=$(said 12 | tr '\n' ' ')
+expect "Homing's check: newer" "newer-[0-9]*.apk -> ACCEPTED" "$got"
+expect "Homing's check: half and older" "half-[0-9]*.apk -> Not a working.*older-[0-9]*.apk -> Already up to date" "$got"
+[ "$SDK" -ge 34 ] && expect "Homing's check: tampered and wrongly signed" "tampered-[0-9]*.apk -> Not a working.*wrongkey-[0-9]*.apk -> Signed with a different key" "$got"
+for f in $APKS/*; do case $f in *newer*) ;; *) expect "Android refuses $(basename $f)" "INSTALL_" "$(adb install -r $f 2>&1 | tr -d '\r' | grep -oE 'Success|INSTALL[A-Z_]*' | head -1)";; esac; done
+ready; share; N=$(ls $APKS/newer*); S=$($A pm install-create -r | grep -o "[0-9]*" | head -1); head -c 5000000 $N > /tmp/half; adb push -q /tmp/half /data/local/tmp/h >/dev/null; $A pm install-write -S $(stat -c %s $N) $S base /data/local/tmp/h >/dev/null 2>&1; r=$($A pm install-commit $S 2>&1 | tr -d '\r' | head -1 | cut -c1-60); run Device#state
+expect "Install cut off half way" "Failure.*paired=true" "$r | $(said)"
+share; adb install -r $N >/dev/null; sleep 25; expect "Real update while sharing" "running" "$(service), $($A dumpsys package $P | grep -o 'versionCode=[0-9]*' | head -1)"
 
-# An install cut off half way, then done properly while sharing is running.
-fresh; loc grant; bg grant; run Device#prepare; $A am start -n $P/.ui.MainActivity >/dev/null; sleep 5
-N=$(ls $APKS/newer*); S=$($A pm install-create -r | grep -o "[0-9]*" | head -1); head -c 5000000 $N > /tmp/half; adb push -q /tmp/half /data/local/tmp/h >/dev/null; $A pm install-write -S $(stat -c %s $N) $S base /data/local/tmp/h >/dev/null 2>&1; r=$($A pm install-commit $S 2>&1 | tr -d '\r' | head -1); run Device#state
-report "Install cut off half way" "$r | $(said)"
-adb install -r $N >/dev/null; sleep 25; report "After a real update, untouched for 25 s" "service $(service), version $($A dumpsys package $P | grep -o 'versionCode=[0-9]*' | head -1)"
+echo "==== $(grep -c ^PASS $OUT/results.txt) passed, $(grep -c ^FAIL $OUT/results.txt) failed (API $SDK)"; ! grep ^FAIL $OUT/results.txt

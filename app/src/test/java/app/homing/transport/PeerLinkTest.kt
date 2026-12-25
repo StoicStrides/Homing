@@ -32,7 +32,8 @@ private class FakeStore : PeerStore {
         synchronized(outbox) { outbox.filterKeys { it > afterId }.entries.take(limit).map { it.key to it.value } }
 
     override suspend fun acknowledge(ids: List<Long>) = synchronized(outbox) { ids.forEach { outbox.remove(it) } }
-    override suspend fun firstTimeReceived(remoteId: Long) = seen.add(remoteId)
+    override suspend fun received(remoteId: Long) = remoteId in seen
+    override suspend fun markReceived(remoteId: Long) { seen += remoteId }
     override suspend fun onLocation(message: WireMessage.Location) { received += message }
     override suspend fun onEvent(message: WireMessage.Event) { received += message }
 }

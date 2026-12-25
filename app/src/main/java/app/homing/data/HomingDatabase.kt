@@ -8,6 +8,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.homing.security.DatabaseKeyStore
@@ -58,11 +59,17 @@ interface HomingDao {
     @Insert
     suspend fun addPoint(point: LocationPointEntity)
 
-    @Query("SELECT * FROM location_points WHERE owner = :owner ORDER BY time DESC LIMIT 1")
+    @Query("SELECT * FROM location_points WHERE owner = :owner$ON_EARTH ORDER BY time DESC LIMIT 1")
     fun latestPointFlow(owner: String): Flow<LocationPointEntity?>
 
-    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :since ORDER BY time")
+    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :since$ON_EARTH ORDER BY time")
     suspend fun pointsSince(owner: String, since: Long): List<LocationPointEntity>
+
+    @Query("DELETE FROM location_points WHERE owner = :owner AND time > :after")
+    suspend fun deletePointsAfter(owner: String, after: Long)
+
+    @Query("DELETE FROM location_points WHERE owner = :owner")
+    suspend fun deletePointsOf(owner: String)
 
     @Query("DELETE FROM location_points WHERE time < :before")
     suspend fun deletePointsBefore(before: Long): Int
@@ -79,11 +86,24 @@ interface HomingDao {
     @Query("DELETE FROM outbox WHERE id IN (:ids)")
     suspend fun deleteOutbox(ids: List<Long>)
 
-    @Query("DELETE FROM outbox WHERE createdAt < :before")
-    suspend fun deleteOutboxBefore(before: Long)
+    /** Only old locations are dropped unsent. Everything else waits as long as it takes. */
+    @Query("DELETE FROM outbox WHERE createdAt < :before AND substr(body, 1, 1) = x'01'")
+    suspend fun deleteOldLocationsFromOutbox(before: Long)
+
+    @Query("SELECT * FROM outbox WHERE id > :afterId AND substr(body, 1, 1) = x'03' ORDER BY id")
+    suspend fun outboxEventsAfter(afterId: Long): List<OutboxEntity>
+
+    @Query("SELECT * FROM outbox WHERE id > :afterId ORDER BY id DESC LIMIT 1")
+    suspend fun newestInOutbox(afterId: Long): OutboxEntity?
+
+    @Query("SELECT * FROM outbox WHERE id = :id")
+    suspend fun outboxItem(id: Long): OutboxEntity?
 
     @Query("SELECT COUNT(*) FROM outbox")
     suspend fun outboxCount(): Int
+
+    @Query("SELECT COUNT(*) FROM received_ids WHERE remoteId = :remoteId")
+    suspend fun countReceived(remoteId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun markReceived(item: ReceivedIdEntity): Long
@@ -94,7 +114,8 @@ interface HomingDao {
     @Query("UPDATE identity SET onionSeed = :seed WHERE id = 0")
     suspend fun setOnionSeed(seed: ByteArray)
 
-    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY createdAt DESC, id DESC LIMIT 1")
+    /** The last to arrive, whatever the time on it: the other phone's clock may have been wrong. */
+    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY id DESC LIMIT 1")
     fun latestEventOfTypesFlow(types: List<String>): Flow<EventEntity?>
 
     @Query("DELETE FROM outbox")
@@ -130,25 +151,51 @@ interface HomingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSafetyState(state: SafetyStateEntity)
 
-    @Query("SELECT * FROM sms_keys WHERE id = 0")
-    suspend fun smsKeys(): SmsKeysEntity?
+    @Query("SELECT * FROM sms_keys WHERE partner = :partner")
+    suspend fun smsKeys(partner: String): SmsKeysEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSmsKeys(keys: SmsKeysEntity)
 
-    @Query("DELETE FROM sms_keys")
-    suspend fun clearSmsKeys()
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePastPartner(partner: PastPartnerEntity)
+
+    @Query("SELECT * FROM past_partners ORDER BY replacedAt DESC LIMIT 1")
+    suspend fun lastPastPartner(): PastPartnerEntity?
+
+    @Query("SELECT * FROM past_partners WHERE eraseBody IS NOT NULL")
+    fun erasesWaitingFlow(): Flow<List<PastPartnerEntity>>
+
+    @Query("SELECT * FROM past_partners WHERE eraseBody IS NOT NULL")
+    suspend fun erasesWaiting(): List<PastPartnerEntity>
+
+    @Query("SELECT COUNT(*) FROM past_partners WHERE partner = :partner")
+    suspend fun countPastPartner(partner: String): Int
+
+    @Query("UPDATE past_partners SET eraseBody = NULL WHERE partner = :partner")
+    suspend fun eraseDelivered(partner: String)
+
+    @Query("DELETE FROM past_partners WHERE partner = :partner")
+    suspend fun deletePastPartner(partner: String)
+
+    @Query("DELETE FROM past_partners WHERE replacedAt < :before")
+    suspend fun deletePastPartnersBefore(before: Long)
+
+    /** What the partner's phone reported (paused, SOS, arrivals…). */
+    @Query("DELETE FROM events WHERE substr(type, 1, 8) = 'partner_'")
+    suspend fun clearPartnerEvents()
 
     @Query("SELECT COUNT(*) FROM events WHERE type = :type AND createdAt = :createdAt")
     suspend fun countEvents(type: String, createdAt: Long): Int
 
-    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY createdAt DESC, id DESC LIMIT 1")
+    /** The last to arrive, whatever the time on it: the other phone's clock may have been wrong. */
+    @Query("SELECT * FROM events WHERE type IN (:types) ORDER BY id DESC LIMIT 1")
     suspend fun latestEventOfTypes(types: List<String>): EventEntity?
 
-    @Query("SELECT * FROM location_points WHERE owner = :owner ORDER BY time DESC LIMIT 1")
+    @Query("SELECT * FROM location_points WHERE owner = :owner$ON_EARTH ORDER BY time DESC LIMIT 1")
     suspend fun latestPoint(owner: String): LocationPointEntity?
 
-    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :from AND time < :to ORDER BY time")
+    @Query("SELECT * FROM location_points WHERE owner = :owner AND time >= :from AND time < :to$ON_EARTH ORDER BY time")
     suspend fun pointsBetween(owner: String, from: Long, to: Long): List<LocationPointEntity>
 
     @Query("SELECT * FROM places WHERE deleted = 0 ORDER BY name COLLATE NOCASE")
@@ -156,6 +203,9 @@ interface HomingDao {
 
     @Query("SELECT * FROM places WHERE deleted = 0")
     suspend fun places(): List<PlaceEntity>
+
+    @Query("SELECT * FROM places")
+    suspend fun allPlaces(): List<PlaceEntity>
 
     @Query("SELECT * FROM places WHERE id = :id")
     suspend fun place(id: String): PlaceEntity?
@@ -172,11 +222,8 @@ interface HomingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun savePresence(presence: PresenceEntity)
 
-    @Query("DELETE FROM presence")
-    suspend fun clearPresence()
-
-    @Query("DELETE FROM places")
-    suspend fun clearPlaces()
+    @Query("DELETE FROM presence WHERE owner = :owner")
+    suspend fun deletePresence(owner: String)
 
     @Query("SELECT * FROM pictures")
     fun picturesFlow(): Flow<List<PictureEntity>>
@@ -190,8 +237,8 @@ interface HomingDao {
     @Query("DELETE FROM pictures WHERE `key` = :key")
     suspend fun deletePicture(key: String)
 
-    @Query("DELETE FROM pictures")
-    suspend fun clearPictures()
+    @Query("SELECT * FROM pictures")
+    suspend fun pictures(): List<PictureEntity>
 
     @Query("SELECT * FROM items WHERE deleted = 0 ORDER BY name COLLATE NOCASE")
     fun itemsFlow(): Flow<List<ItemEntity>>
@@ -205,8 +252,8 @@ interface HomingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveItem(item: ItemEntity)
 
-    @Query("DELETE FROM items")
-    suspend fun clearItems()
+    @Query("SELECT * FROM items")
+    suspend fun allItems(): List<ItemEntity>
 
     @Query("SELECT * FROM corrections WHERE owner = :owner AND deleted = 0 AND `end` >= :from AND start < :to")
     suspend fun correctionsBetween(owner: String, from: Long, to: Long): List<CorrectionEntity>
@@ -217,8 +264,11 @@ interface HomingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveCorrection(correction: CorrectionEntity)
 
-    @Query("DELETE FROM corrections")
-    suspend fun clearCorrections()
+    @Query("SELECT * FROM corrections")
+    suspend fun allCorrections(): List<CorrectionEntity>
+
+    @Query("DELETE FROM corrections WHERE owner = :owner")
+    suspend fun deleteCorrectionsOf(owner: String)
 
     /** Plain corrections go with the history; ones that taught a false spot are kept longer, as learning. */
     @Query("DELETE FROM corrections WHERE (`end` < :before AND spotLat IS NULL) OR `end` < :learnedBefore")
@@ -229,7 +279,14 @@ interface HomingDao {
 
     @Query("DELETE FROM events WHERE createdAt < :before")
     suspend fun deleteEventsBefore(before: Long)
+
+    /** Saves everything [block] changes together, or nothing if it's interrupted. */
+    @Transaction
+    suspend fun together(block: suspend () -> Unit) = block()
 }
+
+/** Leaves out positions that can't exist, which would crash the map. */
+private const val ON_EARTH = " AND latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180"
 
 @Database(
     entities = [
@@ -237,8 +294,9 @@ interface HomingDao {
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
         PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class, CorrectionEntity::class,
+        PastPartnerEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -375,10 +433,37 @@ abstract class HomingDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 13 keeps text keys per phone, remembers past partners, and tracks finished SOSs and erases better. */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN wipeReachedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN partnerSosOverFrom INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE safety_state ADD COLUMN partnerSosOverTo INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(PAST_PARTNERS_SQL)
+                db.execSQL("ALTER TABLE sms_keys RENAME TO sms_keys_old")
+                db.execSQL(SMS_KEYS_13_SQL)
+                db.execSQL(
+                    "INSERT INTO sms_keys (partner, sendCounter, sendKey, receiveCounter, receiveKey) " +
+                        "SELECT lower(hex(p.x25519Public)), k.sendCounter, k.sendKey, k.receiveCounter, k.receiveKey FROM sms_keys_old k, partner p",
+                )
+                db.execSQL("DROP TABLE sms_keys_old")
+            }
+        }
+        private const val PAST_PARTNERS_SQL =
+            "CREATE TABLE IF NOT EXISTS `past_partners` (`partner` TEXT NOT NULL, `displayName` TEXT NOT NULL, `phoneNumber` TEXT NOT NULL, `onionAddress` TEXT NOT NULL, `x25519Public` BLOB NOT NULL, `replacedAt` INTEGER NOT NULL, `eraseBody` BLOB, `eraseId` INTEGER NOT NULL, PRIMARY KEY(`partner`))"
+        private const val SMS_KEYS_13_SQL =
+            "CREATE TABLE IF NOT EXISTS `sms_keys` (`partner` TEXT NOT NULL, `sendCounter` INTEGER NOT NULL, `sendKey` BLOB NOT NULL, `receiveCounter` INTEGER NOT NULL, `receiveKey` BLOB NOT NULL, PRIMARY KEY(`partner`))"
+
         @Volatile private var instance: HomingDatabase? = null
 
         fun get(context: Context): HomingDatabase = instance ?: synchronized(this) {
             instance ?: build(context.applicationContext).also { instance = it }
+        }
+
+        /** Closes it, for good. The next [get] opens it again from scratch. */
+        fun close() = synchronized(this) {
+            runCatching { instance?.close() }
+            instance = null
         }
 
         private fun build(context: Context): HomingDatabase {
@@ -386,7 +471,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                 .build()
         }
     }

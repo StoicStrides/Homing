@@ -330,7 +330,11 @@ class PeerSession private constructor(private val io: FrameIO, private val sessi
         synchronized(this) { io.write(session.send.encrypt(EMPTY, message.encode())) }
     }
 
-    fun receive(): WireMessage = WireMessage.decode(session.receive.decrypt(EMPTY, io.read()))
+    /** The next message. One that can't be read (from a version too different) is skipped, not fatal. */
+    fun receive(): WireMessage {
+        val plain = session.receive.decrypt(EMPTY, io.read())
+        return runCatching { WireMessage.decode(plain) }.getOrElse { WireMessage.Unknown(plain.firstOrNull()?.toInt() ?: 0) }
+    }
 
     companion object {
         private val EMPTY = ByteArray(0)

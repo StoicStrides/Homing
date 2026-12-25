@@ -80,7 +80,16 @@ class Device {
     }
 
     /** Erasing, cut off after its first step (battery pulled). */
-    @Test fun halfErase() = DatabaseKeyStore(context).destroy()
+    @Test fun halfErase() {
+        LostPhone.markErasing(context)
+        DatabaseKeyStore(context).destroy()
+    }
+
+    /** What's waiting to go to the partner, and whether this phone thinks it's paired. */
+    @Test fun outbox() = runBlocking {
+        val kinds = dao.pendingOutbox(100).map { app.homing.transport.WireMessage.decode(it.body) }.filterIsInstance<app.homing.transport.WireMessage.Event>().map { it.kind.substringBefore(':') }
+        say("outbox $kinds paired=${dao.partner() != null}")
+    }
 
     @Test fun erase() = LostPhone.erase(context)
 

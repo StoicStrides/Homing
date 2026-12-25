@@ -24,6 +24,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.homing.ui.screens.HomeScreen
 import app.homing.location.LocationService
 import app.homing.ui.screens.LockScreen
+import app.homing.ui.screens.NoSpaceScreen
+import app.homing.ui.screens.UnreadableScreen
 import app.homing.ui.screens.MapScreen
 import app.homing.ui.screens.SettingsExtras
 import app.homing.ui.screens.SafetySettingsCard
@@ -76,6 +78,8 @@ class MainActivity : FragmentActivity() {
                     AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { current ->
                         when (current) {
                             Screen.LOADING -> Unit
+                            Screen.UNREADABLE -> UnreadableScreen(vm::open, vm::startAgain)
+                            Screen.NO_SPACE -> NoSpaceScreen(vm::open)
                             Screen.SETUP -> SetupScreen(
                                 biometricAvailable = biometricAvailable,
                                 confirmBiometric = { onResult -> promptBiometric("Turn on biometric unlock", onResult) },

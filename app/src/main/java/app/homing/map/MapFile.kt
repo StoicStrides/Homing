@@ -14,7 +14,7 @@ object MapFile {
     const val FILE_NAME = "map.pmtiles"
     private const val HEADER_SIZE = 127
 
-    data class Info(val minZoom: Int, val maxZoom: Int, val minLon: Double, val minLat: Double, val maxLon: Double, val maxLat: Double) {
+    data class Info(val minZoom: Int, val maxZoom: Int, val minLon: Double, val minLat: Double, val maxLon: Double, val maxLat: Double, val bytes: Long = 0) {
         val centerLon get() = (minLon + maxLon) / 2
         val centerLat get() = (minLat + maxLat) / 2
     }
@@ -34,6 +34,8 @@ object MapFile {
         if (tileType != 1) return Check.Invalid("That map file has picture tiles, not vector map data.")
         val minZoom = header[100].toInt()
         val maxZoom = header[101].toInt()
+        // Where its last part ends: anything shorter is only part of a map.
+        val whole = listOf(8, 24, 40, 56).maxOf { buf.getLong(it) + buf.getLong(it + 8) }
         val info = Info(
             minZoom = minZoom,
             maxZoom = maxZoom,
@@ -41,6 +43,7 @@ object MapFile {
             minLat = buf.getInt(106) / 1e7,
             maxLon = buf.getInt(110) / 1e7,
             maxLat = buf.getInt(114) / 1e7,
+            bytes = whole,
         )
         if (maxZoom < 12) return Check.Invalid("That map isn't detailed enough to show streets (it stops at zoom $maxZoom).")
         return Check.Valid(info)
@@ -73,6 +76,9 @@ object MapFile {
             temp.outputStream().use { out ->
                 out.write(header)
                 copy(input, out, totalBytes, HEADER_SIZE.toLong(), onProgress)
+            }
+            if (temp.length() < maxOf(totalBytes, (result as Check.Valid).info.bytes)) {
+                return Check.Invalid("Only part of the map was copied. Try again.")
             }
             if (!temp.renameTo(target)) {
                 target.delete()
