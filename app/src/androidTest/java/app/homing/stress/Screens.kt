@@ -129,4 +129,35 @@ class Screens {
         say("sos screen: ${texts()}")
         say("sosHold startedAfterHold=${device.hasObject(By.text("SOS active"))}")
     }
+
+    /** One light tap, as a pocket or a passing thumb would do. */
+    @Test fun sosTap() {
+        openSos()
+        val b = device.wait(Until.findObject(By.descContains("Hold for two seconds")), 10_000)!!
+        val p = b.visibleCenter
+        val began = System.currentTimeMillis()
+        device.click(p.x, p.y)
+        val took = System.currentTimeMillis() - began
+        Thread.sleep(3_000)
+        say("sosTap of $took ms started an SOS: ${device.hasObject(By.text("SOS active"))}")
+    }
+
+    /** Held for exactly this long. */
+    private fun hold(ms: Long): Boolean {
+        val p = device.wait(Until.findObject(By.descContains("Hold for two seconds")), 10_000)!!.visibleCenter
+        val down = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int) = instrumentation.uiAutomation.injectInputEvent(
+            android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action, p.x.toFloat(), p.y.toFloat(), 0).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }, true)
+        send(android.view.MotionEvent.ACTION_DOWN); Thread.sleep(ms); send(android.view.MotionEvent.ACTION_UP)
+        Thread.sleep(2_000)
+        return device.hasObject(By.text("SOS active"))
+    }
+
+    @Test fun sosHoldTimes() {
+        openSos()
+        val half = hold(1_000)
+        val nearly = if (half) null else hold(1_700)
+        val full = if (half || nearly == true) null else hold(2_600)
+        say("sosHoldTimes 1.0 s: $half, 1.7 s: $nearly, 2.6 s: $full")
+    }
 }
