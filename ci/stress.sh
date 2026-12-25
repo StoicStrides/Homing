@@ -3,7 +3,7 @@
 # usage: ci/stress.sh <app.apk> <test.apk> <folder of apk variants> <map.pmtiles>
 APP=$1; TEST=$2; APKS=$3; MAP=$4; P=app.homing; OUT=stress-out; mkdir -p $OUT
 A="adb shell"; adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
-run() { $A am instrument -w -e class "app.homing.stress.$1" $P.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tr -d '\r' | grep -vE "^$|Time:" | tail -8 > $OUT/last.txt; }
+run() { timeout 150 $A am instrument -w -e class "app.homing.stress.$1" $P.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tr -d '\r' | grep -vE "^$|Time:" | tail -8 > $OUT/last.txt; }
 said() { adb logcat -d -s STRESS:I | grep -o "STRESS *: .*" | sed 's/STRESS *: //' | tail -${1:-1}; }
 crashes() { adb logcat -b crash -d | grep -E "FATAL EXCEPTION|Process: $P|^.*E AndroidRuntime: (java|android|kotlin|net|org)[^ ]*(Exception|Error)" | grep -v "at " | sed 's/.*AndroidRuntime: //' | tail -4 | tr '\n' ' '; }
 clearlog() { adb logcat -c; adb logcat -b crash -c; }
@@ -69,6 +69,18 @@ if [ "$SDK" -ge 30 ]; then
   g=$($A dumpsys package $P | grep "ACCESS_FINE_LOCATION: granted" | head -1 | tr -d '\r '); report "A3 same, battery optimisation off" "service: $(service), $g"
 fi
 
+# A silent SOS must not change what this phone shows, even if sharing was paused.
+fresh; loc grant; bg grant; run Device#prepare; run Device#silentWhilePaused; report "Silent SOS while paused" "$(said 2 | tr '\n' ' ')"
+
+fresh; $A settings put system font_scale 2.0; run Screens#setupAtLargeText; report "Setup at double text size" "$(said 2 | tr "\n" " ")"; $A settings put system font_scale 1.0
+fresh; run Screens#setupInterrupted; report "Setup, switching apps and rotating half way" "$(said)"
+
+fresh; loc grant; bg grant; run Device#prepare; $A am start -n $P/.ui.MainActivity >/dev/null; sleep 5; $A am force-stop $P; sleep 30; report "Force stopped, 30 s later" "service $(service)"
+
+fresh; loc grant; bg grant; run Device#prepare; clearlog
+$A 'i=0; while fallocate -l 200000000 /data/local/tmp/fill$i 2>/dev/null; do i=$((i+1)); done; dd if=/dev/zero of=/data/local/tmp/fillz bs=4096 2>/dev/null'; free=$($A df /data | tail -1 | tr -s ' ' | cut -d' ' -f4 | tr -d '\r')
+run Device#sos; $A 'rm -f /data/local/tmp/fill*'; report "A8 SOS with storage really full (free: $free kB)" "$(said) | $(tail -1 $OUT/last.txt) | crash: $(crashes)"
+
 $A mkdir -p /data/data/$P/files/apks; for f in $APKS/*; do adb push -q $f /data/local/tmp/a >/dev/null; $A cp /data/local/tmp/a /data/data/$P/files/apks/$(basename $f); done
 $A "chown -R \$(stat -c %u:%g /data/data/$P) /data/data/$P/files; restorecon -R /data/data/$P/files"; clearlog; run Device#checkApks; said 12 | while read -r l; do report "Homing's check" "$l"; done
 for f in $APKS/*; do case $f in *newer*) ;; *) report "Android's own check: $(basename $f)" "$(adb install -r $f 2>&1 | tr -d '\r' | grep -oE 'Success|INSTALL[A-Z_]*' | head -1)";; esac; done
@@ -78,4 +90,3 @@ fresh; loc grant; bg grant; run Device#prepare; $A am start -n $P/.ui.MainActivi
 N=$(ls $APKS/newer*); S=$($A pm install-create -r | grep -o "[0-9]*" | head -1); head -c 5000000 $N > /tmp/half; adb push -q /tmp/half /data/local/tmp/h >/dev/null; $A pm install-write -S $(stat -c %s $N) $S base /data/local/tmp/h >/dev/null 2>&1; r=$($A pm install-commit $S 2>&1 | tr -d '\r' | head -1); run Device#state
 report "Install cut off half way" "$r | $(said)"
 adb install -r $N >/dev/null; sleep 25; report "After a real update, untouched for 25 s" "service $(service), version $($A dumpsys package $P | grep -o 'versionCode=[0-9]*' | head -1)"
-echo; echo "==== RESULTS (API $SDK)"; cat $OUT/results.txt

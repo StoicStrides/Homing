@@ -45,18 +45,13 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Run
         run: |
+          export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           img="system-images;android-${{ matrix.api }};google_apis;x86_64"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "$img" emulator platform-tools > /dev/null
           echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "$img" --device pixel_6 > /dev/null
           export PATH=$ANDROID_HOME/platform-tools:$PATH
           $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 3072 > emulator.log 2>&1 &
-          adb wait-for-device; timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done'
-          ci/stress.sh app.apk test.apk apks map.pmtiles
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: stress-${{ matrix.api }}
-          path: |
-            stress-out
-            emulator.log
-          retention-days: 5
+          timeout 180 adb wait-for-device || { tail -30 emulator.log; exit 1; }
+          timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -30 emulator.log; exit 1; }
+          timeout 2700 ci/stress.sh app.apk test.apk apks map.pmtiles || true
+          echo "==== RESULTS"; cat stress-out/results.txt

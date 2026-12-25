@@ -62,6 +62,16 @@ class Device {
         dao.addPoint(LocationPointEntity(owner = "partner", time = System.currentTimeMillis() + 1000, latitude = 200.0, longitude = 11.0, accuracyM = 8f, speedMps = null, batteryPercent = 70))
     }
 
+    @Test fun silentWhilePaused() = runBlocking {
+        fun titles() = context.getSystemService(android.app.NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString("android.title") + "@" + it.notification.channelId }
+        fun act(action: String?) = context.startForegroundService(android.content.Intent(context, LocationService::class.java).setAction(action))
+        act(null); delay(4_000); act(LocationService.ACTION_PAUSE); delay(4_000)
+        say("before: ${titles()}")
+        SosController.start(context, silent = true); delay(5_000)
+        say("after: ${titles()}")
+    }
+
     /** What's left if the phone's secure storage loses Homing's key (it can, after some system updates). */
     @Test fun loseKey() {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("homing_db_wrapping_key")
