@@ -100,12 +100,12 @@ Requires JDK 17+ and the Android SDK (platform 35).
 ./gradlew assembleDebug       # build app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Every push and pull request is also built and tested by GitHub Actions, which keeps
-the debug APK as a downloadable artifact for 14 days.
+Every push and pull request is also built and tested by GitHub Actions. Each new version
+merged to `main` is published as a release, with the APK ready to install.
 
 ## Installing on your phones
 
-1. Download `app-debug.apk` from the latest successful GitHub Actions run (or build it yourself).
+1. Download the APK from the latest release (or build it yourself).
 2. Copy it to each phone and open it. Android will ask you to allow installs from that app (Files, Chrome or similar).
 3. Open Homing, set up your name, number, PIN and duress PIN.
 4. With both phones together, scan each other's codes and check the safety numbers match.
