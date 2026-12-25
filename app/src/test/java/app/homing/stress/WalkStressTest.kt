@@ -1,0 +1,94 @@
+package app.homing.stress
+
+import app.homing.data.LocationPointEntity
+import app.homing.data.SafetyStore
+import app.homing.location.Fix
+import app.homing.location.TrackFilter
+import app.homing.safety.SosController
+import app.homing.safety.WalkController
+import app.homing.transport.WireMessage
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.Random
+import kotlin.math.cos
+import kotlin.math.sqrt
+
+/** "Walk me": the check that notices someone has stopped moving must not be fooled. */
+@RunWith(RobolectricTestRunner::class)
+class WalkStressTest {
+    private suspend fun World.events() = dao.pendingOutbox(1000).map { WireMessage.decode(it.body) }.filterIsInstance<WireMessage.Event>().map { it.kind }
+
+    private class Night(val sos: Boolean, val saidOk: Boolean)
+
+    /** Someone lying still for half an hour, a reading every 20 seconds that wanders within its stated accuracy. */
+    private suspend fun lyingStill(accuracyM: Float, seed: Long): Night {
+        val w = World()
+        WalkController.start(w.context, null)
+        val filter = TrackFilter()
+        val r = Random(seed)
+        val step = accuracyM / 1.515 // The stated accuracy holds two readings in three.
+        var x = r.nextGaussian() * step
+        var y = r.nextGaussian() * step
+        val from = SafetyStore.get(w.context).walkStartedAt
+        val keep = 0.9 // Reflections off buildings change slowly, over a few minutes.
+        for (t in from + 20_000..from + 30 * 60_000L step 20_000) {
+            x = x * keep + r.nextGaussian() * step * sqrt(1 - keep * keep)
+            y = y * keep + r.nextGaussian() * step * sqrt(1 - keep * keep)
+            val fix = Fix(t, 51.5 + y / 111_320, -0.1 + x / (111_320 * cos(Math.toRadians(51.5))), accuracyM, null)
+            (filter.add(fix) as? TrackFilter.Result.Accepted)?.estimate?.let {
+                WalkController.onMyFix(w.context, LocationPointEntity(owner = "me", time = t, latitude = it.latitude, longitude = it.longitude, accuracyM = it.accuracyM, speedMps = null, batteryPercent = 50))
+            }
+            WalkController.tick(w.context, t)
+            if (SafetyStore.get(w.context).sosActive) break
+        }
+        val night = Night(SafetyStore.get(w.context).sosActive, WalkController.OK in w.events())
+        w.db.close()
+        return night
+    }
+
+    @Test
+    fun w1_wanderingReadingsDontCountAsMoving() = runBlocking {
+        val results = listOf(8f, 20f, 40f, 80f).associateWith { a -> (1L..12L).map { lyingStill(a, it) } }
+        val report = results.map { (a, n) -> "±${a.toInt()} m: SOS sent ${n.count { it.sos }}/12, partner told \"says they're OK\" ${n.count { it.saidOk }}/12" }
+        assertTrue(report.joinToString("; "), results.values.flatten().all { it.sos && !it.saidOk })
+    }
+
+    /** Saving fails at the very moment the unanswered check should become an SOS. */
+    @Test
+    fun w2_theSosIsTriedAgainIfItFailsToStart() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, null)
+        val start = SafetyStore.get(w.context).walkStartedAt
+        WalkController.tick(w.context, start + 5 * 60_000)
+        // The walk is marked over, then the SOS event can't be saved.
+        w.db.openHelper.writableDatabase.execSQL("CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        runCatching { WalkController.tick(w.context, start + 7 * 60_000 + 1000) }
+        w.db.openHelper.writableDatabase.execSQL("DROP TRIGGER full")
+        repeat(5) { i -> runCatching { WalkController.tick(w.context, start + (8 + i) * 60_000L) } }
+        assertTrue("The walk ended without an SOS and nothing tries again", SafetyStore.get(w.context).sosActive)
+    }
+
+    /** Pressing Start twice. */
+    @Test
+    fun startingTwiceTellsThePartnerOnce() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, "home")
+        WalkController.start(w.context, "home")
+        assertEquals(listOf("walk_start:home"), w.events())
+    }
+
+    /** SOS pressed twice, ended twice. */
+    @Test
+    fun sosTwiceIsOneSos() = runBlocking {
+        val w = World()
+        SosController.start(w.context, silent = false)
+        SosController.start(w.context, silent = false)
+        SosController.end(w.context)
+        SosController.end(w.context)
+        assertEquals(listOf("sos_start", "sos_end"), w.events())
+    }
+}
