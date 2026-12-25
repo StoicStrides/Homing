@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.key.outputs.signed }}
     env:
       HOMING_KEYSTORE_PASSWORD: ${{ secrets.HOMING_KEYSTORE_PASSWORD }}
     steps:
@@ -20,7 +23,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      - name: Read the version
+        id: version
+        run: echo "version=$(grep -oP 'versionName = "\K[0-9.]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
       - name: Prepare signing key
+        id: key
         env:
           KEYSTORE_BASE64: ${{ secrets.HOMING_KEYSTORE_BASE64 }}
         run: |
@@ -34,6 +41,7 @@ jobs:
           if [ -z "$alias" ]; then echo "::error::The signing key couldn't be opened. Check the two HOMING_ secrets."; exit 1; fi
           echo "HOMING_KEYSTORE_FILE=$key" >> "$GITHUB_ENV"
           echo "HOMING_KEY_ALIAS=$alias" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Signing certificate:"
           keytool -list -keystore "$key" -storetype PKCS12 -storepass "$HOMING_KEYSTORE_PASSWORD" | grep -i "SHA-256\|SHA256"
       - name: Check privacy rules
@@ -48,3 +56,25 @@ jobs:
           name: homing-apk
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 14
+
+  # Each new version merged to main gets a release with the APK itself, so there's no zip to open.
+  # Only this job may write to the repository, and it never sees the signing key.
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: homing-apk
+      - name: Publish the APK
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then echo "v$VERSION is already published"; exit 0; fi
+          mv app-release.apk "Homing-$VERSION.apk"
+          gh release create "v$VERSION" "Homing-$VERSION.apk" --target "$GITHUB_SHA" --title "Homing $VERSION" --notes "Open the APK to install it over your current version."
