@@ -37,10 +37,13 @@ import kotlin.math.roundToInt
 
 /**
  * A click with some give: the thing shrinks a touch while pressed, springs back when let go, and the
- * phone gives a light tick. Used for everything tappable, in place of the flat ripple.
+ * phone gives a light tick. Used for everything tappable, in place of the flat ripple. ([touch] is for
+ * something else that wants to know where the finger is, such as glass lighting up under it.)
  */
-fun Modifier.tactile(enabled: Boolean = true, pressedScale: Float = 0.95f, onClick: () -> Unit): Modifier = composed {
-    val interaction = remember { MutableInteractionSource() }
+fun Modifier.tactile(
+    enabled: Boolean = true, pressedScale: Float = 0.95f, touch: MutableInteractionSource? = null, onClick: () -> Unit,
+): Modifier = composed {
+    val interaction = touch ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed && enabled) pressedScale else 1f,

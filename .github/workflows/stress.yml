@@ -4,6 +4,7 @@ name: Stress tests
 on:
   workflow_dispatch:
     inputs:
+      only: { description: 'looks: just pictures of the screens', default: '' }
       repeat: { description: 'Only the screen checks, this many times', default: '0' }
       apis: { description: 'Android versions (JSON list)', default: '["29", "34", "36"]' }
   push:
@@ -29,6 +30,8 @@ jobs:
         run: |
           ./gradlew assembleDebug assembleDebugAndroidTest -q --console=plain
           mkdir -p apks && cp app/build/outputs/apk/debug/app-debug.apk app.apk && cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk test.apk
+          git clone -q --depth 1 https://github.com/protomaps/PMTiles pm && cp "pm/spec/v3/protomaps(vector)ODbL_firenze.pmtiles" map.pmtiles
+          [ "${{ inputs.only }}" = looks ] && exit 0
           v=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+'); n=$((v + 1))
           sed -i "s/versionCode = $v/versionCode = $n/" app/build.gradle.kts && ./gradlew assembleDebug -q --console=plain && cp app/build/outputs/apk/debug/app-debug.apk apks/newer-$n.apk
           sed -i "s/versionCode = $n/versionCode = 12/" app/build.gradle.kts && ./gradlew assembleDebug -q --console=plain && cp app/build/outputs/apk/debug/app-debug.apk apks/older-12.apk
@@ -45,7 +48,6 @@ jobs:
           open(f'apks/half-{n}.apk', 'wb').write(d[:len(d) // 2])
           P
           ls -la apks
-          git clone -q --depth 1 https://github.com/protomaps/PMTiles pm && cp "pm/spec/v3/protomaps(vector)ODbL_firenze.pmtiles" map.pmtiles
       - name: Allow the emulator to use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -53,6 +55,7 @@ jobs:
       - name: Run
         env:
           REPEAT: ${{ inputs.repeat || '0' }}
+          ONLY: ${{ inputs.only }}
         run: |
           export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           img="system-images;android-${{ matrix.api }};google_apis;x86_64"

@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.glass.inset
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.homing.ui.TickOnScroll
 import app.homing.ui.tactile
@@ -157,7 +158,7 @@ private fun SelectChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(shape)
             .background(
                 if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta))
-                else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)),
+                else Brush.linearGradient(listOf(HomingColors.inset, HomingColors.inset)),
             )
             .border(1.dp, HomingColors.Outline, shape)
             

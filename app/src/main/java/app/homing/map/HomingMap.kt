@@ -1,5 +1,7 @@
 package app.homing.map
 
+import org.maplibre.android.maps.MapLibreMapOptions
+import app.homing.ui.glass.Look
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -111,7 +113,8 @@ fun HomingMap(
     val gesture by rememberUpdatedState(onGesture)
     val mapView = remember {
         MapLibre.getInstance(context)
-        MapView(context).apply {
+        // Glass can only bend what's drawn along with the rest of the screen, and not a map in a window of its own.
+        (if (Look.glass) MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true)) else MapView(context)).apply {
             onCreate(null)
             // Let the map draw as fast as the screen refreshes (120 fps on a 120 Hz screen) while it moves.
             setMaximumFps(context.topRefreshRate().fps())

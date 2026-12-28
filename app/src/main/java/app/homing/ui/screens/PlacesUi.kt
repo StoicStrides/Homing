@@ -1,5 +1,10 @@
 package app.homing.ui.screens
 
+import androidx.compose.runtime.CompositionLocalProvider
+import app.homing.ui.glass.Depth
+import app.homing.ui.glass.LocalBehind
+import app.homing.ui.glass.inset
+import app.homing.ui.glass.pane
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.homing.ui.Buzz
@@ -183,6 +188,7 @@ fun MapSheet(
     val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val glassy = LocalBehind.current != null
     BoxWithConstraints(modifier.fillMaxWidth()) {
         // Three resting places: tucked away (just the title showing, everything kept as it was),
         // normal, and filling the screen. y is how far the sheet sits above normal (negative: tucked).
@@ -255,11 +261,18 @@ fun MapSheet(
                 .then(height)
                 .onSizeChanged { if (y == 0f) normalH = it.height.toFloat() }
                 .fillMaxWidth()
-                .shadow(24.dp, shape)
-                .clip(shape)
-                .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised.copy(alpha = 0.97f), HomingColors.Surface.copy(alpha = 0.98f))))
-                .border(1.dp, HomingColors.Outline, shape)
-                .navigationBarsPadding()
+                // Glass floats free of the edges, so its own edge can be seen all round.
+                .then(if (glassy) Modifier.navigationBarsPadding().padding(start = 8.dp, end = 8.dp, bottom = 8.dp) else Modifier)
+                .pane(
+                    34.dp,
+                    Modifier.shadow(24.dp, shape)
+                        .clip(shape)
+                        .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised.copy(alpha = 0.97f), HomingColors.Surface.copy(alpha = 0.98f))))
+                        .border(1.dp, HomingColors.Outline, shape),
+                    Depth.SHEET,
+                    follow = { y },
+                )
+                .then(if (glassy) Modifier else Modifier.navigationBarsPadding())
                 .padding(start = 20.dp, end = 20.dp, top = 10.dp),
         ) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -275,7 +288,7 @@ fun MapSheet(
                 QuietButton("Done", onClose, color = HomingColors.Blush)
             }
             Spacer(Modifier.height(8.dp))
-            content()
+            CompositionLocalProvider(LocalBehind provides null) { content() }
         }
     }
 }
@@ -329,7 +342,7 @@ private fun PlaceRow(title: String, detail: String, highlighted: Boolean, onClic
         Modifier.tactile(onClick = onClick)
             .fillMaxWidth()
             .clip(shape)
-            .background(HomingColors.Surface)
+            .background(HomingColors.inset)
             .border(1.dp, if (highlighted) HomingColors.Pink.copy(alpha = 0.5f) else HomingColors.Outline, shape)
             
             .padding(14.dp),
@@ -674,7 +687,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.tactile(onClick = onClick)
             .clip(shape)
-            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
+            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.inset, HomingColors.inset)))
             .border(1.dp, HomingColors.Outline, shape)
             
             .padding(horizontal = 14.dp, vertical = 8.dp),

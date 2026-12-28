@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.glass.inset
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.homing.ui.TickOnScroll
 import app.homing.ui.buzzed
@@ -112,7 +113,7 @@ fun ItemChips(items: List<ItemEntity>, pictures: Map<String, Bitmap>, onClick: (
     LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(items, key = { it.id }) { item ->
             Row(
-                Modifier.tactile { onClick(item) }.clip(RoundedCornerShape(50)).background(HomingColors.Surface).border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
+                Modifier.tactile { onClick(item) }.clip(RoundedCornerShape(50)).background(HomingColors.inset).border(1.dp, HomingColors.Outline, RoundedCornerShape(50))
                     .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -141,7 +142,7 @@ fun ItemsSheet(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             items(items, key = { it.id }) { item ->
                 Row(
-                    Modifier.tactile { onEdit(item) }.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(HomingColors.Surface)
+                    Modifier.tactile { onEdit(item) }.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(HomingColors.inset)
                         .border(1.dp, HomingColors.Outline, RoundedCornerShape(20.dp)).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -205,7 +206,7 @@ fun ItemEditorSheet(
                     items(ItemStore.suggestedEmoji) { emoji ->
                         Box(
                             Modifier.tactile { onChange(draft.copy(emoji = emoji)) }.size(42.dp).clip(CircleShape)
-                                .background(if (emoji == draft.emoji) Brush.linearGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
+                                .background(if (emoji == draft.emoji) Brush.linearGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.inset, HomingColors.inset)))
                                 ,
                             contentAlignment = Alignment.Center,
                         ) { Text(emoji, fontSize = 20.sp) }
@@ -263,7 +264,7 @@ private fun HolderChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Box(
         Modifier.tactile(onClick = onClick).clip(shape)
-            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.Surface, HomingColors.Surface)))
+            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.inset, HomingColors.inset)))
             .border(1.dp, HomingColors.Outline, shape)
             
             .padding(horizontal = 12.dp, vertical = 8.dp),

@@ -1,5 +1,13 @@
 package app.homing.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import app.homing.ui.glass.Depth
+import app.homing.ui.glass.LocalBehind
+import app.homing.ui.glass.LocalGlassy
+import app.homing.ui.glass.RimLight
+import app.homing.ui.glass.insetRaised
+import app.homing.ui.glass.lightsUp
+import app.homing.ui.glass.pane
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.animateColorAsState
@@ -49,24 +57,29 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import app.homing.ui.theme.HomingColors
 
-/** A raised card: gradient-free surface, hairline border and a soft shadow for depth. */
+/** A raised card: gradient-free surface, hairline border and a soft shadow for depth. Or a piece of glass. */
 @Composable
 fun HomingCard(modifier: Modifier = Modifier, glow: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier
-            .shadow(
-                elevation = if (glow) 28.dp else 16.dp,
-                shape = shape,
-                ambientColor = if (glow) HomingColors.Pink else Color.Black,
-                spotColor = if (glow) HomingColors.Pink else Color.Black,
+            .pane(
+                28.dp,
+                Modifier
+                    .shadow(
+                        elevation = if (glow) 28.dp else 16.dp,
+                        shape = shape,
+                        ambientColor = if (glow) HomingColors.Pink else Color.Black,
+                        spotColor = if (glow) HomingColors.Pink else Color.Black,
+                    )
+                    .clip(shape)
+                    .background(HomingColors.Surface)
+                    .border(1.dp, HomingColors.Outline, shape),
+                Depth.CARD,
+                halo = if (glow) HomingColors.Pink.copy(alpha = 0.28f) else Color.Transparent,
             )
-            .clip(shape)
-            .background(HomingColors.Surface)
-            .border(1.dp, HomingColors.Outline, shape)
             .padding(24.dp),
-        content = content,
-    )
+    ) { CompositionLocalProvider(LocalBehind provides null) { content() } }
 }
 
 /** The main action button: pink gradient pill that presses in with a spring. */
@@ -74,8 +87,10 @@ fun HomingCard(modifier: Modifier = Modifier, glow: Boolean = false, content: @C
 fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    // Glass swells a little under the finger, and anything else gives way.
+    val glassy = LocalGlassy.current
     val scale by animateFloatAsState(
-        if (pressed) 0.96f else 1f,
+        if (!pressed) 1f else if (glassy) 1.025f else 0.96f,
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "press",
     )
@@ -100,7 +115,8 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
             .scale(scale)
             .shadow(if (enabled) 18.dp else 0.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
             .clip(shape)
-            .background(if (enabled) HomingColors.Gradient else androidx.compose.ui.graphics.SolidColor(HomingColors.SurfaceRaised))
+            .background(if (enabled) HomingColors.Gradient else androidx.compose.ui.graphics.SolidColor(HomingColors.insetRaised))
+            .then(if (glassy) Modifier.lightsUp(interaction).border(1.dp, RimLight, shape) else Modifier)
             .drawWithContent {
                 drawContent()
                 if (enabled) {
@@ -216,10 +232,8 @@ private fun KeyButton(label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(76.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(bg)
-            .border(1.dp, HomingColors.Outline, CircleShape)
+            .pane(38.dp, Modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(bg).border(1.dp, HomingColors.Outline, CircleShape), 0.30f)
+            .then(if (LocalGlassy.current) Modifier.lightsUp(interaction) else Modifier)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

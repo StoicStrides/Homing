@@ -1,5 +1,15 @@
 package app.homing.ui.screens
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import app.homing.ui.glass.Depth
+import app.homing.ui.glass.GlassOver
+import app.homing.ui.glass.LocalBehind
+import app.homing.ui.glass.lightsUp
+import app.homing.ui.glass.pane
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.core.MutableTransitionState
@@ -9,8 +19,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import app.homing.ui.PulseRings
 import app.homing.ui.tactile
 import app.homing.safety.Reliability
@@ -274,8 +282,8 @@ fun MapScreen(
     // Controls step back while you move the map, and return when it settles.
     val controlsAlpha by animateFloatAsState(if (dragging) 0.15f else 1f, tween(if (dragging) 150 else 400), label = "controls")
 
-    Box(Modifier.fillMaxSize()) {
-        if (mapInfo != null) {
+    val map: (@Composable () -> Unit)? = if (mapInfo == null) null else {
+        {
             HomingMap(
                 mapFile, mapInfo, shownMe.first, shownPartner.first, recenter, Modifier.fillMaxSize(),
                 myGlide = shownMe.second,
@@ -320,9 +328,10 @@ fun MapScreen(
                 onPersonTap = { owner -> if (draft == null) panel = PlacePanel.Person(owner) },
                 onGesture = { dragging = it },
             )
-        } else {
-            AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
         }
+    }
+    GlassOver(Modifier.fillMaxSize(), map) {
+        if (mapInfo == null) AddMapPrompt(importProgress, importError, onImportMap, Modifier.align(Alignment.Center))
 
         val myWalkEta = rememberWalkEta(safety?.walkActive == true, safety?.walkDestinationId.orEmpty(), places, me, roads)
         SafetyBanners(
@@ -362,28 +371,7 @@ fun MapScreen(
                             live = liveUntil > System.currentTimeMillis(),
                         ) { panel = PlacePanel.Person(LocationPointEntity.OWNER_PARTNER) }
                         Spacer(Modifier.width(10.dp))
-                        Box {
-                            RoundButton("Menu", { menuOpen = true }) { MenuIcon() }
-                            MapMenu(
-                                menuOpen, { menuOpen = false },
-                                listOf(
-                                    "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
-                                    "Walk me" to { panel = PlacePanel.Walk },
-                                    "Update my location" to {
-                                        LocationService.updateNow(context)
-                                        panel = PlacePanel.Person(LocationPointEntity.OWNER_ME)
-                                    },
-                                    "Timeline" to {
-                                        timelineOwner = LocationPointEntity.OWNER_PARTNER
-                                        panel = PlacePanel.Timeline
-                                    },
-                                    "Places" to { panel = PlacePanel.Places },
-                                    "Items" to { panel = PlacePanel.Items },
-                                    "Show us both" to { recenter++ },
-                                    "Settings" to onOpenSettings,
-                                ),
-                            )
-                        }
+                        RoundButton("Menu", { menuOpen = true }) { MenuIcon() }
                     }
                 }
                 is PlacePanel.Person -> PersonSheet(
@@ -550,6 +538,25 @@ fun MapScreen(
                 }
             }
         }
+        MapMenu(
+            menuOpen, { menuOpen = false },
+            listOf(
+                "Me" to { panel = PlacePanel.Person(LocationPointEntity.OWNER_ME) },
+                "Walk me" to { panel = PlacePanel.Walk },
+                "Update my location" to {
+                    LocationService.updateNow(context)
+                    panel = PlacePanel.Person(LocationPointEntity.OWNER_ME)
+                },
+                "Timeline" to {
+                    timelineOwner = LocationPointEntity.OWNER_PARTNER
+                    panel = PlacePanel.Timeline
+                },
+                "Places" to { panel = PlacePanel.Places },
+                "Items" to { panel = PlacePanel.Items },
+                "Show us both" to { recenter++ },
+                "Settings" to onOpenSettings,
+            ),
+        )
     }
 }
 
@@ -571,48 +578,56 @@ private fun MapMenu(open: Boolean, onDismiss: () -> Unit, entries: List<Pair<Str
     val visible = remember { MutableTransitionState(false) }
     visible.targetState = open
     if (!visible.currentState && !visible.targetState) return
-    val lift = with(LocalDensity.current) { 60.dp.roundToPx() }
-    Popup(
-        alignment = Alignment.BottomEnd,
-        offset = IntOffset(0, -lift),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        AnimatedVisibility(
-            visibleState = visible,
-            enter = scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.6f, transformOrigin = TransformOrigin(1f, 1f)) +
-                fadeIn(tween(120)),
-            exit = scaleOut(tween(140), targetScale = 0.85f, transformOrigin = TransformOrigin(1f, 1f)) + fadeOut(tween(140)),
+    BackHandler(open, onDismiss)
+    // Not a popup: that's a window of its own, where glass can't see the map.
+    Box(Modifier.fillMaxSize().then(if (!open) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { onDismiss() } }), Alignment.BottomCenter) {
+        Box(
+            // Just above the menu button, wherever that is.
+            Modifier.widthIn(max = 640.dp).fillMaxWidth().statusBarsPadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 76.dp),
+            Alignment.BottomEnd,
         ) {
-            val shape = RoundedCornerShape(24.dp)
-            Column(
-                Modifier
-                    .width(220.dp)
-                    .shadow(24.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
-                    .clip(shape)
-                    .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
-                    .border(1.dp, HomingColors.Outline, shape)
-                    .padding(vertical = 8.dp),
+            AnimatedVisibility(
+                visibleState = visible,
+                enter = scaleIn(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.6f, transformOrigin = TransformOrigin(1f, 1f)) +
+                    fadeIn(tween(120)),
+                exit = scaleOut(tween(140), targetScale = 0.85f, transformOrigin = TransformOrigin(1f, 1f)) + fadeOut(tween(140)),
             ) {
-                entries.forEachIndexed { index, (label, action) ->
-                    val appear = remember { Animatable(0f) }
-                    LaunchedEffect(Unit) {
-                        delay(25L * index)
-                        appear.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
+                val shape = RoundedCornerShape(24.dp)
+                Column(
+                    Modifier
+                        .width(220.dp)
+                        .pane(
+                            24.dp,
+                            Modifier.shadow(24.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
+                                .clip(shape)
+                                .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
+                                .border(1.dp, HomingColors.Outline, shape),
+                            Depth.CARD,
+                            halo = HomingColors.Pink.copy(alpha = 0.22f),
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                ) {
+                    entries.forEachIndexed { index, (label, action) ->
+                        val appear = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) {
+                            delay(25L * index)
+                            appear.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
+                        }
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = HomingColors.Text,
+                            modifier = Modifier
+                                .tactile { onDismiss(); action() }
+                                .graphicsLayer {
+                                    alpha = appear.value
+                                    translationX = (1f - appear.value) * 24.dp.toPx()
+                                }
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                        )
                     }
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = HomingColors.Text,
-                        modifier = Modifier
-                            .tactile { onDismiss(); action() }
-                            .graphicsLayer {
-                                alpha = appear.value
-                                translationX = (1f - appear.value) * 24.dp.toPx()
-                            }
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 13.dp),
-                    )
                 }
             }
         }
@@ -644,13 +659,20 @@ private fun PartnerBar(
         else -> "Waiting for ${partner.displayName}"
     }
     val shape = RoundedCornerShape(50)
+    val touch = remember { MutableInteractionSource() }
+    val glassy = LocalBehind.current != null
     Row(
-        modifier.tactile(onClick = onClick)
+        modifier.tactile(pressedScale = if (glassy) 1.025f else 0.95f, touch = touch, onClick = onClick)
             .height(48.dp)
-            .shadow(12.dp, shape)
-            .clip(shape)
-            .background(HomingColors.Surface.copy(alpha = 0.92f))
-            .border(1.dp, if (lost) HomingColors.Alert.copy(alpha = 0.6f) else HomingColors.Outline, shape)
+            .pane(
+                24.dp,
+                Modifier.shadow(12.dp, shape)
+                    .clip(shape)
+                    .background(HomingColors.Surface.copy(alpha = 0.92f))
+                    .border(1.dp, if (lost) HomingColors.Alert.copy(alpha = 0.6f) else HomingColors.Outline, shape),
+                edge = HomingColors.Alert.copy(alpha = 0.6f).takeIf { lost },
+            )
+            .then(if (glassy) Modifier.lightsUp(touch) else Modifier)
             
             .padding(start = 6.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -836,13 +858,19 @@ private fun CrosshairIcon() {
 
 @Composable
 private fun RoundButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    val glassy = LocalBehind.current != null
     Box(
-        Modifier.tactile(onClick = onClick)
+        Modifier.tactile(pressedScale = if (glassy) 1.08f else 0.95f, touch = touch, onClick = onClick)
             .size(48.dp)
-            .shadow(12.dp, CircleShape)
-            .clip(CircleShape)
-            .background(HomingColors.Surface.copy(alpha = 0.92f))
-            .border(1.dp, HomingColors.Outline, CircleShape)
+            .pane(
+                24.dp,
+                Modifier.shadow(12.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(HomingColors.Surface.copy(alpha = 0.92f))
+                    .border(1.dp, HomingColors.Outline, CircleShape),
+            )
+            .then(if (glassy) Modifier.lightsUp(touch) else Modifier)
             
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
