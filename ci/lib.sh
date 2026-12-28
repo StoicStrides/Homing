@@ -5,7 +5,8 @@ why() { grep -m2 -E "Exception|Error|Process crashed" $OUT/full.txt | cut -c1-26
 fatals() { adb logcat -b crash -d | grep -c "FATAL EXCEPTION"; }
 said() { adb logcat -d -s STRESS:I | grep -o "STRESS *: .*" | sed 's/STRESS *: //' | tail -${1:-1}; }
 crashes() { adb logcat -b crash -d | grep -E "FATAL EXCEPTION|Process: $P|^.*E AndroidRuntime: (java|android|kotlin|net|org)[^ ]*(Exception|Error)" | grep -v "at " | sed 's/.*AndroidRuntime: //' | tail -4 | tr '\n' ' '; }
-clearlog() { adb logcat -c; adb logcat -b crash -c; }
+frozen() { adb logcat -d -b all 2>/dev/null | grep -A4 "ANR in $P" | grep -oE "ANR in .*|Reason: .*|Load: .*" | cut -c1-200 | tr '\r\n' '  '; }
+clearlog() { frozen >> $OUT/frozen.txt; adb logcat -c; adb logcat -b crash -c; }
 report() { echo "## $1 => $2"; echo "$1 => $2" >> $OUT/results.txt; }
 fresh() { $A pm clear $P >/dev/null; clearlog; }
 loc() { for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do $A pm $1 $P android.permission.$p; done 2>/dev/null; }
