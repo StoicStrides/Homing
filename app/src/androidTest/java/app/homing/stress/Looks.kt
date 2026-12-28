@@ -45,6 +45,21 @@ class Looks {
         Thread.sleep(2_000)
     }
 
+    /** Opens [item] from the menu. The button slides in after a sheet closes, so a tap can just miss it. */
+    private fun open(item: String, then: String) {
+        repeat(3) {
+            device.wait(Until.findObject(By.desc("Menu")), 15_000)?.click()
+            device.wait(Until.findObject(By.text(item)), 8_000)?.let {
+                Thread.sleep(1_000)
+                device.findObject(By.text(item))?.click()
+                device.wait(Until.hasObject(By.text(then)), 15_000)
+                Thread.sleep(2_000)
+                return
+            }
+        }
+        say("couldn't open $item")
+    }
+
     private fun frames() = Regex("Total frames rendered: (\\d+)").find(device.executeShellCommand("dumpsys gfxinfo app.homing"))?.groupValues?.get(1)?.toInt() ?: -1
 
     /** How different two pictures are in the box, from 0 to 255. */
@@ -95,17 +110,17 @@ class Looks {
         }
         save("$name-3-moved")
         tap("Menu", "Places"); save("$name-4-menu")
-        tap("Places", "Done"); save("$name-5-places")
+        device.pressBack(); Thread.sleep(1_500); open("Places", "Done"); save("$name-5-places")
         tap("Done", "Menu")
-        tap("Menu", "Me"); tap("Me", "Done"); save("$name-6-person")
+        open("Me", "Done"); save("$name-6-person")
         tap("Done", "Menu")
-        tap("Menu", "Timeline"); tap("Timeline", "Done"); save("$name-7-timeline")
+        open("Timeline", "Done"); save("$name-7-timeline")
         tap("Done", "Menu")
-        tap("Menu", "Settings"); tap("Settings", "Duress PIN"); save("$name-8-settings")
+        open("Settings", "Duress PIN"); save("$name-8-settings")
         device.swipe(c.x, c.y + 500, c.x, c.y - 500, 20); Thread.sleep(1_500); save("$name-9-settings")
         // Back at the top, where nothing moves by itself. The light behind the glass drifts for a while after a touch.
         device.swipe(c.x, c.y - 500, c.x, c.y + 700, 20)
-        Thread.sleep(20_000)
+        Thread.sleep(36_000)
         val a = frames()
         Thread.sleep(5_000)
         say("$name at rest: ${frames() - a} frames in 5 s")

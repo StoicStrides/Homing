@@ -1,5 +1,11 @@
 package app.homing.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.CompositionLocalProvider
 import app.homing.ui.glass.Depth
 import app.homing.ui.glass.LocalBehind
@@ -8,7 +14,6 @@ import app.homing.ui.glass.RimLight
 import app.homing.ui.glass.insetRaised
 import app.homing.ui.glass.lightsUp
 import app.homing.ui.glass.pane
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -82,6 +87,9 @@ fun HomingCard(modifier: Modifier = Modifier, glow: Boolean = false, content: @C
     ) { CompositionLocalProvider(LocalBehind provides null) { content() } }
 }
 
+private const val SHEEN_FROM = -0.6f
+private const val SHEENS = 6
+
 /** The main action button: pink gradient pill that presses in with a spring. */
 @Composable
 fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
@@ -96,22 +104,21 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
     )
     val shape = RoundedCornerShape(50)
     val view = androidx.compose.ui.platform.LocalView.current
-    // Now and then a soft sheen sweeps across, so the main button never looks flat.
-    val sheen by androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen").animateFloat(
-        initialValue = -0.6f, targetValue = 1.6f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.keyframes {
-                durationMillis = 5200
-                -0.6f at 0
-                -0.6f at 3400
-                1.6f at 4600 using androidx.compose.animation.core.FastOutSlowInEasing
-                1.6f at 5200
-            },
-        ),
-        label = "sheenX",
-    )
+    // Now and then a soft sheen sweeps across, so the main button never looks flat. Only while it can be
+    // seen, and not for ever: each sweep draws the screen again.
+    val sheen = remember { Animatable(SHEEN_FROM) }
+    var seen by remember { mutableStateOf(false) }
+    LaunchedEffect(seen) {
+        sheen.snapTo(SHEEN_FROM)
+        if (seen) repeat(SHEENS) {
+            delay(3_400)
+            sheen.snapTo(SHEEN_FROM)
+            sheen.animateTo(1.6f, tween(1_200, easing = FastOutSlowInEasing))
+        }
+    }
     Box(
         modifier
+            .onGloballyPositioned { seen = !it.boundsInWindow().isEmpty }
             .scale(scale)
             .shadow(if (enabled) 18.dp else 0.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
             .clip(shape)
@@ -120,7 +127,7 @@ fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
             .drawWithContent {
                 drawContent()
                 if (enabled) {
-                    val x = size.width * sheen
+                    val x = size.width * sheen.value
                     drawRect(
                         androidx.compose.ui.graphics.Brush.linearGradient(
                             listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
