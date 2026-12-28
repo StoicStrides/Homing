@@ -3,6 +3,8 @@ name: Stress tests
 # Emulator tests only: nothing here is part of the app or its releases.
 on:
   workflow_dispatch:
+    inputs:
+      repeat: { description: 'Only the screen checks, this many times', default: '0' }
   push:
     branches: ['stress-*']
 
@@ -48,6 +50,8 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Run
+        env:
+          REPEAT: ${{ inputs.repeat || '0' }}
         run: |
           export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           img="system-images;android-${{ matrix.api }};google_apis;x86_64"

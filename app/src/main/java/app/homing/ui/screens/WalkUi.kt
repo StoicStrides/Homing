@@ -184,6 +184,9 @@ fun SpotSheet(
     onEditPlace: (PlaceEntity) -> Unit,
     onMarkPlace: () -> Unit,
     onClose: () -> Unit,
+    /** Shuts the street here, or opens it again; null when there's no street. */
+    onCloseRoad: (() -> Unit)? = null,
+    onReopenRoad: (() -> Unit)? = null,
 ) {
     MapSheet(place?.name ?: "This spot", onClose) {
         Column(Modifier.padding(bottom = 20.dp)) {
@@ -206,6 +209,10 @@ fun SpotSheet(
                 QuietButton("Edit place", { onEditPlace(place) }, color = HomingColors.Blush)
             } else {
                 QuietButton("Mark as a place", onMarkPlace, color = HomingColors.Blush)
+            }
+            when {
+                onReopenRoad != null -> QuietButton("Reopen road", onReopenRoad, color = HomingColors.Blush)
+                onCloseRoad != null -> QuietButton("Mark road closed", onCloseRoad, color = HomingColors.Blush)
             }
         }
     }

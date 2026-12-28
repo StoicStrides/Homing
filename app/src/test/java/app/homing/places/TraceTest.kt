@@ -156,7 +156,7 @@ class TraceTest {
             }
             val t = System.nanoTime()
             val journey = Timeline.build(fixes, emptyList()).filterIsInstance<TimelineEntry.Journey>()
-            val drawn = journey.map { Trace.draw(it.readings, it.path.first().takeIf { _ -> it.fromStop }, it.path.last().takeIf { _ -> it.toStop }, roads, RoadMatch.Mode.WALK, map::inBuilding) }
+            val drawn = journey.map { Trace.draw(it.readings, it.path.first().takeIf { _ -> it.fromStop }, it.path.last().takeIf { _ -> it.toStop }, roads, RoadMatch.Mode.WALK, indoors = map::inBuilding) }
             val ms = (System.nanoTime() - t) / 1_000_000
             val before = length(fixes.map { it.latitude to it.longitude })
             val after = drawn.sumOf { length(it) }

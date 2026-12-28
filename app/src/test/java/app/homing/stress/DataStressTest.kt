@@ -13,10 +13,12 @@ import app.homing.location.Cleanup
 import app.homing.location.FixFilter
 import app.homing.map.MapFile
 import app.homing.places.Circle
+import app.homing.places.ClosedRoadStore
 import app.homing.places.PlaceStore
 import app.homing.security.PinHasher
 import app.homing.transport.DbPeerStore
 import app.homing.transport.WireMessage
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -142,6 +144,33 @@ class DataStressTest {
         )
         assertTrue("Unpairing deleted $lost; the message only says you'll need to pair again", lost.isEmpty())
     }
+
+    /** Closed roads reach the other phone, one that pairs later too; the newer edit wins and nonsense is ignored. */
+    @Test
+    fun closedRoadsAreSharedAndReopened() = runBlocking {
+        val w = World(paired = false)
+        suspend fun sent() = w.dao.pendingOutbox(100).map { WireMessage.decode(it.body) }.filterIsInstance<WireMessage.ClosedRoad>()
+        ClosedRoadStore.close(w.context, 51.5, -0.1)
+        assertTrue(sent().isEmpty())
+        val phone = app.homing.crypto.Identity.generate()
+        HomingRepository(w.dao).confirmPairing(app.homing.pairing.PairingPayload.forIdentity(phone, "Liv", "07700 900002", app.homing.transport.OnionKeys.generate().address), "1")
+        val mine = sent().single()
+        ClosedRoadStore.reopen(w.context, mine.roadId)
+        val gone = sent().last()
+        assertTrue(gone.deleted && gone.updatedAt > mine.updatedAt)
+        assertTrue(w.dao.closedRoads().first().isEmpty())
+
+        val liv = DbPeerStore(World().also { other = it }.context, other.dao)
+        liv.onClosedRoad(mine)
+        assertEquals(mine.roadId, other.dao.closedRoads().first().single().id)
+        liv.onClosedRoad(gone)
+        liv.onClosedRoad(mine) // an older copy, late
+        assertTrue(other.dao.closedRoads().first().isEmpty())
+        liv.onClosedRoad(mine.copy(roadId = "x", latitude = 951.0))
+        assertEquals(1, other.dao.allClosedRoads().size)
+    }
+
+    private lateinit var other: World
 
     /** Liv's replacement phone: she's the same person, so her history here stays. */
     @Test

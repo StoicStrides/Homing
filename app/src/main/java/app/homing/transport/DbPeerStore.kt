@@ -79,6 +79,11 @@ class DbPeerStore(
         app.homing.places.CorrectionStore.onRemote(context, message)
     }
 
+    override suspend fun onClosedRoad(message: WireMessage.ClosedRoad) {
+        if (lost()) return
+        app.homing.places.ClosedRoadStore.onRemote(context, message)
+    }
+
     override suspend fun onItem(message: WireMessage.Item) {
         if (lost()) return
         app.homing.items.ItemStore.onRemoteItem(context, message)

@@ -285,6 +285,16 @@ data class ItemEntity(
     }
 }
 
+/** A spot where a street on the offline map can't be passed any more (see places.ClosedRoads). */
+@Entity(tableName = "closed_roads")
+data class ClosedRoadEntity(
+    @PrimaryKey val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+)
+
 /**
  * A timeline correction (see places.Correction). [owner] is whose timeline: "me", or "partner" for
  * corrections made on the partner's phone. [placeId] null means the positions were wrong and are left out.

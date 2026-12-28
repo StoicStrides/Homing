@@ -76,6 +76,11 @@ class Screens {
         say("lock enterVisible=${device.hasObject(By.text("Enter"))} zeroVisible=${device.hasObject(By.text("0"))}")
     }
 
+    /** Back closes the keyboard, but leaves the app if the keyboard isn't up (yet). */
+    private fun hideKeyboard() {
+        if ("mInputShown=true" in device.executeShellCommand("dumpsys input_method")) device.pressBack()
+    }
+
     private fun fillProfile() {
         open(); device.wait(Until.hasObject(By.text("Get started")), 15_000)
         device.findObject(By.text("Get started"))?.click()
@@ -97,7 +102,7 @@ class Screens {
     }
 
     @Test fun setupInterrupted() {
-        fillProfile(); device.pressBack(); Thread.sleep(500)
+        fillProfile(); hideKeyboard(); Thread.sleep(500)
         device.wait(Until.findObject(By.text("Continue")), 5_000)?.click()
         val before = device.wait(Until.hasObject(By.text("Choose your PIN")), 10_000) == true
         device.setOrientationLeft(); Thread.sleep(1200); device.setOrientationNatural(); Thread.sleep(1200)

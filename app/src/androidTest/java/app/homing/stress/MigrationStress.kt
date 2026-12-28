@@ -13,16 +13,18 @@ class MigrationStress {
     @get:Rule val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), HomingDatabase::class.java, emptyList(), FrameworkSQLiteOpenHelperFactory())
 
     private val all = HomingDatabase.Companion.run {
-        arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+        arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
     }
 
     @Test fun everyOldVersionUpgradesAndKeepsThePairing() {
-        for (from in 1..12) {
+        for (from in 1..13) {
             helper.createDatabase("m$from", from).use { db ->
                 db.execSQL("INSERT INTO partner (id,displayName,phoneNumber,onionAddress,x25519Public,ed25519Public,safetyNumber,pairedAt,status) VALUES (0,'Liv','+44','a',x'01',x'02','1',5,'active')")
-                if (from >= 7) db.execSQL("INSERT INTO sms_keys (id,sendCounter,sendKey,receiveCounter,receiveKey) VALUES (0,7,x'03',9,x'04')")
+                // From version 13 the keys belong to a phone (named by its public key) instead of there being just one set.
+                val whose = if (from >= 13) "partner" to "'01'" else "id" to "0"
+                if (from >= 7) db.execSQL("INSERT INTO sms_keys (${whose.first},sendCounter,sendKey,receiveCounter,receiveKey) VALUES (${whose.second},7,x'03',9,x'04')")
             }
-            helper.runMigrationsAndValidate("m$from", 13, true, *all).use { db ->
+            helper.runMigrationsAndValidate("m$from", 14, true, *all).use { db ->
                 db.query("SELECT displayName FROM partner").use { it.moveToFirst(); assertEquals("from version $from", "Liv", it.getString(0)) }
                 if (from >= 7) db.query("SELECT partner, sendCounter, receiveCounter FROM sms_keys").use {
                     it.moveToFirst()

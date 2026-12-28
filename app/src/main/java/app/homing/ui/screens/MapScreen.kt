@@ -129,7 +129,10 @@ import app.homing.ui.QuietButton
 import app.homing.ui.theme.HomingColors
 import kotlinx.coroutines.delay
 import app.homing.map.Roads
+import app.homing.places.ClosedRoadStore
+import app.homing.places.ClosedRoads
 import app.homing.places.Glide
+import app.homing.places.OpenRoads
 import app.homing.places.RoadMatch
 import app.homing.safety.Watch
 import kotlinx.coroutines.NonCancellable
@@ -189,7 +192,10 @@ fun MapScreen(
         }
     }
     // Markers glide between readings that come every few seconds, along the roads in the offline map.
-    val roads by produceState<Roads?>(null, mapFile) { value = withContext(Dispatchers.IO) { Roads.of(mapFile) } }
+    val closedRoads by remember { ClosedRoadStore.flow(app) }.collectAsState(initial = emptyList())
+    val roads by produceState<OpenRoads?>(null, mapFile, closedRoads) {
+        value = withContext(Dispatchers.IO) { Roads.of(mapFile)?.let { r -> OpenRoads(r, closedRoads.map { it.latitude to it.longitude }) } }
+    }
     val shownMe by produceState<Pair<LocationPointEntity?, Glide?>>(me to null, me, roads) { value = me to planGlide(app, me, roads) }
     val shownPartner by produceState<Pair<LocationPointEntity?, Glide?>>(partnerPoint to null, partnerPoint, roads) {
         value = partnerPoint to planGlide(app, partnerPoint, roads)
@@ -281,6 +287,7 @@ fun MapScreen(
                 myBadge = myBadge,
                 partnerBadge = partnerBadge,
                 items = mapItems,
+                closedRoads = closedRoads,
                 trails = trails,
                 pin = pin,
                 // By start time: the journey's own line changes as it's fitted to the roads, or still going on.
@@ -478,6 +485,15 @@ fun MapScreen(
                         if (placeOf(LocationPointEntity.OWNER_ME)?.placeId == place.id) add("You're here")
                         if (placeOf(LocationPointEntity.OWNER_PARTNER)?.placeId == place.id) add("${partner.displayName} is here")
                     }
+                    val closure = closedRoads.map { it to LocationPolicy.distanceM(it.latitude, it.longitude, current.latitude, current.longitude) }
+                        .filter { (_, d) -> d <= ClosedRoads.REOPEN_M }.minByOrNull { it.second }?.first
+                    val street by produceState<Pair<Double, Double>?>(null, current.latitude, current.longitude, roads) {
+                        value = withContext(Dispatchers.IO) {
+                            runCatching {
+                                roads?.near(listOf(current.latitude to current.longitude), 40.0)?.let { ClosedRoads.streetAt(it, current.latitude, current.longitude) }
+                            }.getOrNull()
+                        }
+                    }
                     SpotSheet(
                         current.latitude, current.longitude, place, here,
                         distanceFromMeM = me?.let { LocationPolicy.distanceM(it.latitude, it.longitude, current.latitude, current.longitude) },
@@ -491,6 +507,18 @@ fun MapScreen(
                         onEditPlace = { panel = PlacePanel.Edit(PlaceDraft.of(it), returnTo = PlacePanel.None) },
                         onMarkPlace = { panel = PlacePanel.Edit(PlaceDraft.new(current.latitude, current.longitude), returnTo = PlacePanel.None) },
                         onClose = { panel = PlacePanel.None },
+                        onCloseRoad = street?.let { (lat, lon) ->
+                            {
+                                SosController.scope.launch { ClosedRoadStore.close(app, lat, lon) }
+                                panel = PlacePanel.None
+                            }
+                        },
+                        onReopenRoad = closure?.let {
+                            {
+                                SosController.scope.launch { ClosedRoadStore.reopen(app, it.id) }
+                                panel = PlacePanel.None
+                            }
+                        },
                     )
                 }
                 PlacePanel.Walk -> safety?.let { WalkSheet(it, places, partner.displayName, myWalkEta) { panel = PlacePanel.None } }
@@ -866,7 +894,7 @@ private fun partnerDetail(
 private const val LOST_CONTACT_MIN = 30L
 
 /** How [point]'s marker should move until the next reading, if readings are coming every few seconds. */
-private suspend fun planGlide(context: android.content.Context, point: LocationPointEntity?, roads: Roads?): Glide? {
+private suspend fun planGlide(context: android.content.Context, point: LocationPointEntity?, roads: OpenRoads?): Glide? {
     point ?: return null
     if (System.currentTimeMillis() - point.time > RoadMatch.MAX_AGE_MS) return null
     return withContext(Dispatchers.Default) {

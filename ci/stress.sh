@@ -2,10 +2,12 @@
 # Stress tests on an emulator: kills, reboots, lost keys, revoked permissions, full storage, bad APKs.
 # Each scenario prints PASS or FAIL with what happened. Fails if any did.
 # usage: ci/stress.sh <app.apk> <test.apk> <folder of apk variants> <map.pmtiles>
-APP=$1; TEST=$2; APKS=$3; MAP=$4; P=app.homing; OUT=stress-out; mkdir -p $OUT; : > $OUT/results.txt
+APP=$1; TEST=$2; APKS=$3; MAP=$4; P=app.homing; OUT=stress-out; mkdir -p $OUT; : > $OUT/results.txt; : > $OUT/frozen.txt
 . "$(dirname "$0")/lib.sh"
+# What's on screen, and which apps have stopped responding (a frozen Homing is a failure, a slow emulator isn't).
+front() { echo "| in front: $($A dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -oE '[^ ]+}' | tr -d '}\r') | not responding: $($A logcat -d -b all 2>/dev/null | grep -oE 'ANR in [A-Za-z0-9._]+' | sort | uniq -c | tr -s ' \r\n' ' ')"; }
 # expect <scenario> <what must match> <what happened>
-expect() { if echo "$3" | grep -qE -- "$2"; then r=PASS; else r=FAIL; fi; echo "$r $1 => $3" | tee -a $OUT/results.txt; }
+expect() { if echo "$3" | grep -qE -- "$2"; then r=PASS; else r=FAIL; fi; [ $r = FAIL ] && set -- "$1" "$2" "$3 $(front)"; echo "$r $1 => $3" | tee -a $OUT/results.txt; }
 notes() { $A pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null; }
 ready() { fresh; loc grant; bg grant; notes; run Device#prepare; clearlog; }
 openapp() { $A am start -n $P/.ui.MainActivity >/dev/null 2>&1; }
@@ -16,6 +18,7 @@ opens() { clearlog; for i in 1 2 3; do openapp; sleep 6; done; echo "crashes: $(
 scale() { for x in animator_duration_scale transition_animation_scale window_animation_scale; do $A settings put global $x $1; done; }
 notes
 
+[ "${REPEAT:-0}" -gt 0 ] || {
 run MigrationStress; expect "Data from every older version" "OK \(1 test\)" "$(tail -1 $OUT/last.txt) $(why)"
 
 # --- SOS
@@ -51,7 +54,10 @@ ready; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expec
 bg revoke; openapp; sleep 20; $A sync; adb reboot; sleep 20; booted; sleep 90; expect "3 Restart, location while using the app" "running, told: yes" "$(service), told: $(told) $(crashes)"
 ready; share; $A date -s @$(($($A date +%s | tr -d '\r') + 86400)) >/dev/null 2>&1; sleep 15; expect "Clock jumps a day while sharing" "running, crashes: 0" "$(service), crashes: $(fatals)"; $A date -s @$(date +%s) >/dev/null 2>&1
 
-# --- Screens
+}
+
+# --- Screens (REPEAT=n does only these, n times over)
+for i in $(seq 1 $((${REPEAT:-0} > 0 ? REPEAT : 1))); do
 ready; map; run Screens#mapOpens; expect "Map opens" "map open=true crashes: 0" "$(said) crashes: $(fatals)"
 run Screens#rotateOnTheMap; expect "Rotating on the map" "open=true locked=false crashes: 0" "$(said) crashes: $(fatals)"
 run Screens#draftSurvivesSwitchingApps; expect "26 Half-made place after switching apps" "opened=true keptAfterSwitching=true" "$(said)"
@@ -59,6 +65,9 @@ run Device#badPosition; clearlog; for i in 1 2 3; do run Screens#mapOpens; done;
 $A settings put system font_scale 2.0; run Screens#lockScreen; expect "PIN screen, double-size text" "enterVisible=true zeroVisible=true" "$(said)"
 fresh; run Screens#setupAtLargeText; expect "Setup, double-size text" "reachedPin=true nextShown=Rect" "$(said)"; $A settings put system font_scale 1.0
 fresh; run Screens#setupInterrupted; expect "Setup, interrupted" "atPin=true afterRotating=true afterSwitchingApps=true" "$(said)"
+frozen >> $OUT/frozen.txt; expect "Never froze" "^so far: $" "so far: $(cat $OUT/frozen.txt)"
+done
+[ "${REPEAT:-0}" -gt 0 ] || {
 
 # --- Data that can't be read
 ready; run Device#loseKey; $A am force-stop $P; expect "15 Key lost" "crashes: 0" "$(opens)"; run Screens#startAgain; expect "15 Key lost, start again" "offered=true reachedSetup=true" "$(said) $(why)"
@@ -77,5 +86,7 @@ for f in $APKS/*; do case $f in *newer*) ;; *) expect "Android refuses $(basenam
 ready; share; N=$(ls $APKS/newer*); S=$($A pm install-create -r | grep -o "[0-9]*" | head -1); head -c 5000000 $N > /tmp/half; adb push -q /tmp/half /data/local/tmp/h >/dev/null; $A pm install-write -S $(stat -c %s $N) $S base /data/local/tmp/h >/dev/null 2>&1; r=$($A pm install-commit $S 2>&1 | tr -d '\r' | head -1 | cut -c1-60); run Device#state
 expect "Install cut off half way" "Failure.*paired=true" "$r | $(said)"
 share; adb install -r $N >/dev/null; sleep 25; expect "Real update while sharing" "running" "$(service), $($A dumpsys package $P | grep -o 'versionCode=[0-9]*' | head -1)"
+
+}
 
 echo "==== $(grep -c ^PASS $OUT/results.txt) passed, $(grep -c ^FAIL $OUT/results.txt) failed (API $SDK)"; ! grep ^FAIL $OUT/results.txt
