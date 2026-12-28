@@ -62,6 +62,7 @@ import app.homing.data.SafetyStore
 import app.homing.safety.LastGasp
 import app.homing.safety.LostContact
 import app.homing.safety.PartnerAlerts
+import app.homing.safety.SosAlarm
 import app.homing.safety.SosController
 import app.homing.safety.WalkController
 import app.homing.places.PlaceStore
@@ -250,6 +251,7 @@ class LocationService : Service() {
                 .collect { restartLink() }
         }
         scope.launch { SpareSpace.keep(this@LocationService) }
+        scope.launch { SosAlarm.resume(this@LocationService, SafetyStore.get(this@LocationService).partnerSosActive) }
         scope.launch {
             SafetyStore.flow(this@LocationService)
                 .map { Triple(it.sosActive, it.sosActive && !it.sosSilent, it.walkActive) }
