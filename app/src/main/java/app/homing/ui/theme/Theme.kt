@@ -1,9 +1,8 @@
 package app.homing.ui.theme
 
+import app.homing.ui.glass.GlassBackground
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -73,14 +72,8 @@ fun HomingTheme(content: @Composable () -> Unit) {
     }
 }
 
-/** Full-screen background with a soft pink glow from the top corner, for depth. */
+/** Full-screen background with a soft pink glow from the top corner, for depth (or drifting light, behind glass). */
 @Composable
 fun HomingBackground(content: @Composable BoxScope.() -> Unit) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(HomingColors.Background)
-            .background(HomingColors.BackgroundGlow),
-        content = content,
-    )
+    GlassBackground(Modifier.background(HomingColors.Background).background(HomingColors.BackgroundGlow), content)
 }

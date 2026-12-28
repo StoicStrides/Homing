@@ -18,6 +18,18 @@ opens() { clearlog; for i in 1 2 3; do openapp; sleep 6; done; echo "crashes: $(
 scale() { for x in animator_duration_scale transition_animation_scale window_animation_scale; do $A settings put global $x $1; done; }
 notes
 
+# --- What it looks like, solid and glass. ONLY=looks does just this, and prints the pictures as text.
+looks() {
+  for l in glass solid; do
+    ready; map; LIMIT=420 run Looks#$l; got="$(said 6 | tr "\n" ";")"; expect "Looks: $l" "$l at rest: [0-9]+ frames.*crashes: 0" "$got crashes: $(fatals) $(crashes)"
+    [ $l = glass ] && expect "Glass only where Android can draw it" "glass on=$([ "$SDK" -ge 33 ] && echo true || echo false)" "$got"
+    [ $l = glass ] && [ "$SDK" -ge 33 ] && { expect "Glass comes to rest" "glass at rest: [0-5] frames" "$got"; expect "Glass over the map is live" "glass moved map=[0-9]{1,3}\.[0-9] button=([1-9][0-9]*\.[0-9]|0\.[5-9])" "$got"; }
+    [ "$ONLY" = looks ] && for f in $($A ls /data/data/$P/files/looks | tr -d '\r'); do $A "base64 -w 3000 /data/data/$P/files/looks/$f" | tr -d '\r' | sed "s/^/SHOT $SDK-$f /"; done
+  done
+}
+[ "$ONLY" = looks ] && { looks; echo "==== $(grep -c ^PASS $OUT/results.txt) passed, $(grep -c ^FAIL $OUT/results.txt) failed (API $SDK)"; exit $(($(grep -c ^FAIL $OUT/results.txt) > 0)); }
+[ "${REPEAT:-0}" -gt 0 ] || looks
+
 [ "${REPEAT:-0}" -gt 0 ] || {
 run MigrationStress; expect "Data from every older version" "OK \(1 test\)" "$(tail -1 $OUT/last.txt) $(why)"
 

@@ -1,6 +1,19 @@
 package app.homing.ui
 
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.CompositionLocalProvider
+import app.homing.ui.glass.Depth
+import app.homing.ui.glass.LocalBehind
+import app.homing.ui.glass.LocalGlassy
+import app.homing.ui.glass.RimLight
+import app.homing.ui.glass.insetRaised
+import app.homing.ui.glass.lightsUp
+import app.homing.ui.glass.pane
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -49,62 +62,72 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import app.homing.ui.theme.HomingColors
 
-/** A raised card: gradient-free surface, hairline border and a soft shadow for depth. */
+/** A raised card: gradient-free surface, hairline border and a soft shadow for depth. Or a piece of glass. */
 @Composable
 fun HomingCard(modifier: Modifier = Modifier, glow: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier
-            .shadow(
-                elevation = if (glow) 28.dp else 16.dp,
-                shape = shape,
-                ambientColor = if (glow) HomingColors.Pink else Color.Black,
-                spotColor = if (glow) HomingColors.Pink else Color.Black,
+            .pane(
+                28.dp,
+                Modifier
+                    .shadow(
+                        elevation = if (glow) 28.dp else 16.dp,
+                        shape = shape,
+                        ambientColor = if (glow) HomingColors.Pink else Color.Black,
+                        spotColor = if (glow) HomingColors.Pink else Color.Black,
+                    )
+                    .clip(shape)
+                    .background(HomingColors.Surface)
+                    .border(1.dp, HomingColors.Outline, shape),
+                Depth.CARD,
+                halo = if (glow) HomingColors.Pink.copy(alpha = 0.18f) else Color.Transparent,
             )
-            .clip(shape)
-            .background(HomingColors.Surface)
-            .border(1.dp, HomingColors.Outline, shape)
             .padding(24.dp),
-        content = content,
-    )
+    ) { CompositionLocalProvider(LocalBehind provides null) { content() } }
 }
+
+private const val SHEEN_FROM = -0.6f
+private const val SHEENS = 6
 
 /** The main action button: pink gradient pill that presses in with a spring. */
 @Composable
 fun GradientButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    // Glass swells a little under the finger, and anything else gives way.
+    val glassy = LocalGlassy.current
     val scale by animateFloatAsState(
-        if (pressed) 0.96f else 1f,
+        if (!pressed) 1f else if (glassy) 1.025f else 0.96f,
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "press",
     )
     val shape = RoundedCornerShape(50)
     val view = androidx.compose.ui.platform.LocalView.current
-    // Now and then a soft sheen sweeps across, so the main button never looks flat.
-    val sheen by androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen").animateFloat(
-        initialValue = -0.6f, targetValue = 1.6f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.keyframes {
-                durationMillis = 5200
-                -0.6f at 0
-                -0.6f at 3400
-                1.6f at 4600 using androidx.compose.animation.core.FastOutSlowInEasing
-                1.6f at 5200
-            },
-        ),
-        label = "sheenX",
-    )
+    // Now and then a soft sheen sweeps across, so the main button never looks flat. Only while it can be
+    // seen, and not for ever: each sweep draws the screen again.
+    val sheen = remember { Animatable(SHEEN_FROM) }
+    var seen by remember { mutableStateOf(false) }
+    LaunchedEffect(seen) {
+        sheen.snapTo(SHEEN_FROM)
+        if (seen) repeat(SHEENS) {
+            delay(3_400)
+            sheen.snapTo(SHEEN_FROM)
+            sheen.animateTo(1.6f, tween(1_200, easing = FastOutSlowInEasing))
+        }
+    }
     Box(
         modifier
+            .onGloballyPositioned { seen = !it.boundsInWindow().isEmpty }
             .scale(scale)
             .shadow(if (enabled) 18.dp else 0.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
             .clip(shape)
-            .background(if (enabled) HomingColors.Gradient else androidx.compose.ui.graphics.SolidColor(HomingColors.SurfaceRaised))
+            .background(if (enabled) HomingColors.Gradient else androidx.compose.ui.graphics.SolidColor(HomingColors.insetRaised))
+            .then(if (glassy) Modifier.lightsUp(interaction).border(1.dp, RimLight, shape) else Modifier)
             .drawWithContent {
                 drawContent()
                 if (enabled) {
-                    val x = size.width * sheen
+                    val x = size.width * sheen.value
                     drawRect(
                         androidx.compose.ui.graphics.Brush.linearGradient(
                             listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
@@ -197,7 +220,7 @@ private fun PinDot(filled: Boolean) {
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "dot",
     )
-    val color by animateColorAsState(if (filled) HomingColors.Pink else HomingColors.SurfaceRaised, label = "dotColor")
+    val color by animateColorAsState(if (filled) HomingColors.Pink else HomingColors.insetRaised, label = "dotColor")
     Box(
         Modifier
             .size(14.dp)
@@ -216,10 +239,8 @@ private fun KeyButton(label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(76.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(bg)
-            .border(1.dp, HomingColors.Outline, CircleShape)
+            .pane(38.dp, Modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(bg).border(1.dp, HomingColors.Outline, CircleShape), 0.22f)
+            .then(if (LocalGlassy.current) Modifier.lightsUp(interaction) else Modifier)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

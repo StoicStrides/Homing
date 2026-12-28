@@ -1,5 +1,8 @@
 package app.homing.ui.screens
 
+import app.homing.ui.glass.Depth
+import app.homing.ui.glass.insetRaised
+import app.homing.ui.glass.pane
 import app.homing.ui.Buzz
 import app.homing.ui.buzzed
 import app.homing.ui.tactile
@@ -168,10 +171,15 @@ private fun WalkBanner(title: String, body: String, onClick: (() -> Unit)? = nul
         Modifier
             .then(if (onClick != null) Modifier.tactile(onClick = onClick) else Modifier)
             .fillMaxWidth()
-            .shadow(14.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
-            .border(1.dp, HomingColors.Pink.copy(alpha = 0.45f), shape)
+            .pane(
+                22.dp,
+                Modifier.shadow(14.dp, shape, ambientColor = HomingColors.Pink, spotColor = HomingColors.Pink)
+                    .clip(shape)
+                    .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
+                    .border(1.dp, HomingColors.Pink.copy(alpha = 0.45f), shape),
+                Depth.CARD,
+                halo = HomingColors.Pink.copy(alpha = 0.18f),
+            )
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -341,7 +349,7 @@ private fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.tactile(onClick = onClick)
             .clip(shape)
-            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.SurfaceRaised, HomingColors.SurfaceRaised)))
+            .background(if (selected) Brush.horizontalGradient(listOf(HomingColors.Pink, HomingColors.Magenta)) else Brush.linearGradient(listOf(HomingColors.insetRaised, HomingColors.insetRaised)))
             .border(1.dp, HomingColors.Outline, shape)
             
             .padding(horizontal = 12.dp, vertical = 8.dp),

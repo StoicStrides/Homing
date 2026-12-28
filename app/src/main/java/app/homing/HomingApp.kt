@@ -12,6 +12,7 @@ class HomingApp : Application() {
         app.homing.safety.LostPhone.finishErase(this)
         app.homing.data.DatabaseHealth.install(this)
         app.homing.ui.Buzz.init(this)
+        app.homing.ui.glass.Look.init(this)
         app.homing.map.MapNetwork.block(this)
     }
 }
@@ -33,6 +34,9 @@ object CrashLog {
                     "Homing ${BuildConfig.VERSION_NAME} on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n\n" +
                         error.stackTraceToString().take(12_000),
                 )
+            }
+            if (generateSequence(error) { it.cause }.any { e -> e.stackTrace.any { it.className.startsWith("app.homing.ui.glass") } }) {
+                runCatching { app.homing.ui.glass.Look.backToSolid(context) }
             }
             previous?.uncaughtException(thread, error)
         }

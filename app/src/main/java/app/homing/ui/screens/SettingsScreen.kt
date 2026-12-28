@@ -1,5 +1,8 @@
 package app.homing.ui.screens
 
+import app.homing.ui.fadesUnderStatusBar
+import app.homing.ui.glass.Look
+import app.homing.ui.glass.LocalGlassy
 import app.homing.ui.buzzed
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -81,7 +84,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().fadesUnderStatusBar().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(8.dp))
@@ -136,6 +139,8 @@ fun SettingsScreen(
                 )
             }
         }
+
+        GlassCard()
 
         StatusNotificationCard()
 
@@ -285,6 +290,30 @@ private fun DuressPinFlow(
         )
         Spacer(Modifier.height(16.dp))
         QuietButton("Cancel", onCancel)
+    }
+}
+
+/** Solid or liquid glass. Not there on phones that can't draw it. */
+@Composable
+private fun GlassCard() {
+    if (!Look.canBeGlass) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    HomingCard(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Liquid glass", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (Look.glass && !LocalGlassy.current) "Solid while the phone is warm or saving power" else "Bends what's behind it",
+                    style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
+                )
+            }
+            Switch(
+                checked = Look.glass,
+                onCheckedChange = buzzed { Look.setGlass(context, it) },
+                colors = SwitchDefaults.colors(checkedTrackColor = HomingColors.Pink, checkedThumbColor = Color.White),
+            )
+        }
     }
 }
 
