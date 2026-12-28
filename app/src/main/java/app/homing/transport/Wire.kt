@@ -88,6 +88,11 @@ sealed class WireMessage {
         val spotLon: Double = Double.NaN,
     ) : WireMessage()
 
+    /** A spot where a street can't be passed any more, or can again ([deleted]). Ignored by versions from before it existed. */
+    data class ClosedRoad(
+        val id: Long, val roadId: String, val latitude: Double, val longitude: Double, val updatedAt: Long, val deleted: Boolean,
+    ) : WireMessage()
+
     data object Ping : WireMessage()
     data object Pong : WireMessage()
 
@@ -155,6 +160,10 @@ sealed class WireMessage {
                     out.writeUTF(placeId); out.writeLong(updatedAt); out.writeBoolean(deleted)
                     out.writeBoolean(senderTimeline); out.writeDouble(spotLat); out.writeDouble(spotLon)
                 }
+                is ClosedRoad -> {
+                    out.writeByte(TYPE_CLOSED_ROAD); out.writeLong(id); out.writeUTF(roadId)
+                    out.writeDouble(latitude); out.writeDouble(longitude); out.writeLong(updatedAt); out.writeBoolean(deleted)
+                }
                 is AppVersions -> {
                     require(apps.size <= MAX_APPS)
                     out.writeByte(TYPE_APP_VERSIONS); out.writeByte(apps.size)
@@ -204,6 +213,7 @@ sealed class WireMessage {
         private const val TYPE_UPDATE_ASK = 12
         private const val TYPE_UPDATE_LIST = 13
         private const val TYPE_UPDATE_CHUNK = 14
+        private const val TYPE_CLOSED_ROAD = 15
         const val MAX_APPS = 50
         const val MAX_ASK = 64
         const val MAX_LIST = 3000
@@ -267,6 +277,10 @@ sealed class WireMessage {
                     // Messages from before corrections could be made on the partner's timeline stop here.
                     if (input.available() >= 17) c.copy(senderTimeline = input.readBoolean(), spotLat = input.readDouble(), spotLon = input.readDouble()) else c
                 }
+                TYPE_CLOSED_ROAD -> ClosedRoad(
+                    id = input.readLong(), roadId = input.readUTF(), latitude = input.readDouble(), longitude = input.readDouble(),
+                    updatedAt = input.readLong(), deleted = input.readBoolean(),
+                )
                 TYPE_ITEM -> Item(
                     id = input.readLong(), itemId = input.readUTF(), name = input.readUTF(), emoji = input.readUTF(),
                     holder = input.readUnsignedByte(), leftPlaceId = input.readUTF(),

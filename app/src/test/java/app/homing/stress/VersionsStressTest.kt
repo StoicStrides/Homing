@@ -16,6 +16,7 @@ class VersionsStressTest {
         WireMessage.Picture(5, "avatar", 4_000, ByteArray(20) { 9 }),
         WireMessage.Item(6, "i", "Keys", "K", 1, "", Double.NaN, Double.NaN, true, false, 5_000, false),
         WireMessage.Correction(7, "c", 1, 2, "p", 6_000, false, false, 51.5, -0.1),
+        WireMessage.ClosedRoad(8, "r", 51.5, -0.1, 7_000, false),
         WireMessage.AppVersions(listOf("app.homing" to 18L)),
         WireMessage.UpdateOffer("app.homing", 18, "0.13.1", 100, ByteArray(32), 3),
         WireMessage.UpdateAsk("app.homing", 18, 0, emptyList(), false),

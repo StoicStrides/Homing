@@ -49,6 +49,7 @@ interface PeerStore {
 
     /** The partner corrected their timeline. */
     suspend fun onCorrection(message: WireMessage.Correction) {}
+    suspend fun onClosedRoad(message: WireMessage.ClosedRoad) {}
 }
 
 /** Large transfers that ride on the connection while it's up, outside the outbox: app updates. */
@@ -327,6 +328,7 @@ class PeerLink(
                 is WireMessage.Picture -> take(active, message.id) { store.onPicture(message) }
                 is WireMessage.Item -> take(active, message.id) { store.onItem(message) }
                 is WireMessage.Correction -> take(active, message.id) { store.onCorrection(message) }
+                is WireMessage.ClosedRoad -> take(active, message.id) { store.onClosedRoad(message) }
                 is WireMessage.Ack -> store.acknowledge(message.ids)
                 is WireMessage.AppVersions, is WireMessage.UpdateOffer, is WireMessage.UpdateAsk,
                 is WireMessage.UpdateList, is WireMessage.UpdateChunk,
@@ -365,6 +367,7 @@ class PeerLink(
             is WireMessage.Picture -> m.copy(id = id)
             is WireMessage.Item -> m.copy(id = id)
             is WireMessage.Correction -> m.copy(id = id)
+            is WireMessage.ClosedRoad -> m.copy(id = id)
             else -> m
         }
 

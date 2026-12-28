@@ -10,8 +10,8 @@ import app.homing.data.HomingDatabase
 import app.homing.data.LocationPointEntity
 import app.homing.data.PlaceEntity
 import app.homing.location.LocationPolicy
-import app.homing.map.Roads
 import app.homing.places.Eta
+import app.homing.places.OpenRoads
 import app.homing.places.PlaceStore
 import app.homing.places.WayTo
 import app.homing.safety.WalkController
@@ -30,7 +30,7 @@ private class WayCache {
     private var from: Pair<Double, Double>? = null
 
     @Synchronized
-    fun metres(roads: Roads?, lat: Double, lon: Double, toLat: Double, toLon: Double): Double {
+    fun metres(roads: OpenRoads?, lat: Double, lon: Double, toLat: Double, toLon: Double): Double {
         val straight = LocationPolicy.distanceM(lat, lon, toLat, toLon)
         if (roads == null || straight > Eta.MAX_ROUTE_M) return straight * Eta.DETOUR
         val wanted = Triple(roads, toLat, toLon)
@@ -77,7 +77,7 @@ private fun rememberEta(point: LocationPointEntity?, vararg keys: Any?, work: su
 
 /** "About 12 min left" on a walk to a place or a spot on the map. */
 @Composable
-internal fun rememberWalkEta(active: Boolean, destinationId: String, places: List<PlaceEntity>, point: LocationPointEntity?, roads: Roads?): String? {
+internal fun rememberWalkEta(active: Boolean, destinationId: String, places: List<PlaceEntity>, point: LocationPointEntity?, roads: OpenRoads?): String? {
     val cache = remember { WayCache() }
     return rememberEta(point.takeIf { active }, destinationId, places, roads) { context, p, now ->
         val to = places.firstOrNull { it.id == destinationId }?.let { it.latitude to it.longitude }
@@ -89,7 +89,7 @@ internal fun rememberWalkEta(active: Boolean, destinationId: String, places: Lis
 
 /** "About 12 min from Home" for someone on the move and getting nearer to a marked place. */
 @Composable
-internal fun rememberJourneyEta(places: List<PlaceEntity>, point: LocationPointEntity?, roads: Roads?): String? {
+internal fun rememberJourneyEta(places: List<PlaceEntity>, point: LocationPointEntity?, roads: OpenRoads?): String? {
     val cache = remember { WayCache() }
     return rememberEta(point, places, roads) { context, p, now ->
         val fixes = recent(context, p)

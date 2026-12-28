@@ -86,6 +86,12 @@ object Trace {
     private const val GROUP_MS = 30_000L
     private const val CANDIDATES = 5
 
+    /** With a good reading this soon before and after, a rough one in between misleads more than it tells. */
+    private const val CLOSE_MS = 100_000L
+
+    /** As fast as anyone walks for long. */
+    private const val WALK_MPS = 1.9
+
     /** Further apart than this the streets in between can't be known. */
     private const val MAX_GAP_M = 1_500.0
     private const val ANCHOR_M = 120.0
@@ -100,8 +106,8 @@ object Trace {
     }
 
     /**
-     * [from] and [to] are the stops either end, if there are any. [indoors] says whether a spot is in a
-     * building. Returns the line as (latitude, longitude).
+     * [from] and [to] are the stops either end, if there are any, and [fromZone] and [toZone] the places
+     * they're at. [indoors] says whether a spot is in a building. Returns the line as (latitude, longitude).
      */
     fun draw(
         readings: List<Fix>,
@@ -109,17 +115,62 @@ object Trace {
         to: Pair<Double, Double>?,
         roads: List<Road>,
         mode: RoadMatch.Mode,
+        fromZone: Zone? = null,
+        toZone: Zone? = null,
         indoors: (Double, Double) -> Boolean = { _, _ -> false },
     ): List<Pair<Double, Double>> {
         val origin = from ?: readings.firstOrNull()?.let { it.latitude to it.longitude } ?: return listOfNotNull(from, to)
         val streets = Streets(roads.filter { allowed(it.kind, mode) }, origin.first, origin.second)
         fun stop(p: Pair<Double, Double>) = Step(streets.x(p.second), streets.y(p.first), 30.0, 0, 0, true)
         val steps = listOfNotNull(from?.let(::stop)) +
-            gather(readings, streets) { x, y -> indoors(streets.lat(y), streets.lon(x)) } +
+            gather(underWay(certain(readings), from, to, fromZone, toZone), streets) { x, y ->
+                val lat = streets.lat(y)
+                val lon = streets.lon(x)
+                // Lingering at the place they're leaving or getting to is part of that stop, not another one.
+                !at(lat, lon, from, fromZone) && !at(lat, lon, to, toZone) && indoors(lat, lon)
+            } +
             listOfNotNull(to?.let(::stop))
         val spots = match(steps, streets, mode)
         val line = join(steps, spots, streets)
         return line.map { (x, y) -> streets.lat(y) to streets.lon(x) }
+    }
+
+    /** Rough estimates (Wi-Fi, mobile masts) add nothing but wrong turns where satellites were read just before and after. */
+    private fun certain(readings: List<Fix>): List<Fix> {
+        val before = LongArray(readings.size)
+        var last = Long.MIN_VALUE / 2
+        for (i in readings.indices) {
+            before[i] = last
+            if (readings[i].solid) last = readings[i].time
+        }
+        var next = Long.MAX_VALUE / 2
+        val out = ArrayList<Fix>()
+        for (i in readings.indices.reversed()) {
+            val r = readings[i]
+            if (r.solid || r.corrected || r.time - before[i] > CLOSE_MS || next - r.time > CLOSE_MS) out += r
+            if (r.solid) next = r.time
+        }
+        return out.asReversed()
+    }
+
+    private fun at(lat: Double, lon: Double, stop: Pair<Double, Double>?, zone: Zone?) = stop != null &&
+        (LocationPolicy.distanceM(lat, lon, stop.first, stop.second) <= LINGER_M || zone != null && zone.edgeDistance(lat, lon) <= 0)
+
+    /**
+     * The readings between leaving one stop and getting to the other. Before setting off (and after
+     * arriving) readings wander about the place, through its walls and the neighbours'; the line should
+     * just come from the door. So those go, up to the last one still at the door or too rough to say.
+     */
+    private fun underWay(
+        readings: List<Fix>, from: Pair<Double, Double>?, to: Pair<Double, Double>?, fromZone: Zone?, toZone: Zone?,
+    ): List<Fix> {
+        fun waiting(run: List<Fix>, stop: Pair<Double, Double>?, zone: Zone?): Int {
+            if (stop == null) return 0
+            val here = run.takeWhile { !it.corrected && at(it.latitude, it.longitude, stop, zone) }
+            return here.indexOfLast { !it.solid || LocationPolicy.distanceM(it.latitude, it.longitude, stop.first, stop.second) <= LINGER_M } + 1
+        }
+        val left = readings.drop(waiting(readings, from, fromZone))
+        return left.dropLast(waiting(left.asReversed(), to, toZone))
     }
 
     private fun gather(readings: List<Fix>, streets: Streets, indoors: (Double, Double) -> Boolean): List<Step> {
@@ -171,6 +222,12 @@ object Trace {
     }
 
     private fun limit(gap: Double) = 2 * gap + 150
+
+    /** A longer way round (past a closed road, say) is still believable if there was time to walk it. */
+    private fun longWay(a: Step, b: Step, gap: Double): Double {
+        val most = 4 * gap + 400
+        return if (a.inside && a.end == 0L || b.inside && b.end == 0L) most else min(most, WALK_MPS * (b.start - a.end) / 1000)
+    }
 
     private fun match(steps: List<Step>, streets: Streets, mode: RoadMatch.Mode): List<Streets.Spot?> {
         val options = steps.map { s -> streets.around(s.x, s.y, radius(s, mode)).take(CANDIDATES) }
@@ -257,7 +314,12 @@ object Trace {
             if (spot != null && before != null) {
                 val gap = hypot(step.x - steps[last].x, step.y - steps[last].y)
                 if (steps[last].inside) add(before.x, before.y)
-                if (gap <= MAX_GAP_M) streets.Reach(listOf(before), limit(gap)).bends(spot).forEach { add(it.first, it.second) }
+                if (gap <= MAX_GAP_M) {
+                    var reach = streets.Reach(listOf(before), limit(gap))
+                    val long = longWay(steps[last], step, gap)
+                    if (long > limit(gap) && reach.distance(spot) == null) reach = streets.Reach(listOf(before), long)
+                    reach.bends(spot).forEach { add(it.first, it.second) }
+                }
                 add(spot.x, spot.y)
             } else if (spot != null && !step.inside) {
                 add(spot.x, spot.y)

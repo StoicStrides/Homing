@@ -126,6 +126,16 @@ class LocationService : Service() {
     private var gpsAvailable = false
     private var refining = false
     private var bestInWindow: Fix? = null
+
+    /** The time of the last ordinary GPS reading used. Asking GPS again gives one straight away, before it's due. */
+    private var lastGpsUsed = 0L
+
+    /** When GPS last read anything (time since boot), and whether that's too long ago to keep trying so often. */
+    @Volatile private var gpsHeardAt = 0L
+    private var noSignal = false
+
+    /** When a position last woke the link to the other phone (time since boot). */
+    private var lastKick = -SEND_GAP_MS
     private val refineTimeout = Runnable { endRefining(keepBest = true) }
 
     /** Location isn't allowed for this run of the service (see [mayUseLocation]). */
@@ -276,6 +286,13 @@ class LocationService : Service() {
             val zones = HomingDatabase.get(this).dao().places().map(PlaceStore::zoneOf)
             falseSpots = app.homing.places.CorrectionStore.falseSpots(this, LocationPointEntity.OWNER_ME, zones)
         }
+        if (SystemClock.elapsedRealtime() - gpsHeardAt > NO_SIGNAL_MS) handler.post {
+            val ordinary = !(sosMode || walkMode || liveMode || watchMode)
+            if (ordinary && policy.mode == MotionMode.MOVING && !noSignal && listening && gpsAvailable && !refining) {
+                noSignal = true
+                requestGps(currentInterval())
+            }
+        }
         val safety = SafetyStore.get(this)
         SosController.requeue(this)
         // (A last text "in the future" was sent before the clock was put back.)
@@ -406,6 +423,9 @@ class LocationService : Service() {
             LocationManager.PASSIVE_PROVIDER, 30_000L, 0f, passiveListener, Looper.getMainLooper(),
         )
         listening = true
+        noSignal = false
+        gpsHeardAt = SystemClock.elapsedRealtime()
+        lastGpsUsed = 0L
         if (gpsAvailable) {
             requestGps(currentInterval())
             locationManager.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
@@ -459,6 +479,7 @@ class LocationService : Service() {
         fastMoving -> WATCH_GPS_MS
         sosMode || liveMode -> SOS_INTERVAL_MS
         walkMode -> WalkController.INTERVAL_MS
+        noSignal && policy.mode == MotionMode.MOVING -> LocationPolicy.NO_SIGNAL_INTERVAL_MS
         else -> policy.intervalMs()
     }
 
@@ -503,10 +524,16 @@ class LocationService : Service() {
 
     /**
      * GPS fixes. A good fix (within [GOOD_ACCURACY_M]) is kept straight away. Otherwise GPS stays on
-     * for up to [REFINE_WINDOW_MS], reading every second, and the most accurate reading is kept.
+     * for up to [REFINE_WINDOW_MS] ([REFINE_MOVING_MS] on the move), reading every second, and the most
+     * accurate reading is kept.
      */
     private fun onGpsFix(location: Location) {
         if (stale(location)) return
+        gpsHeardAt = SystemClock.elapsedRealtime()
+        if (noSignal) {
+            noSignal = false
+            if (!refining) requestGps(currentInterval())
+        }
         val fix = toFix(location)
         if (fastMoving) {
             // GPS reads every 2 seconds; one goes out every 4 (travelling) or 8 (walking).
@@ -522,6 +549,8 @@ class LocationService : Service() {
             return
         }
         if (!refining) {
+            if (fix.time - lastGpsUsed in 0 until currentInterval() * 7 / 10) return
+            lastGpsUsed = fix.time
             if (fix.accuracyM <= GOOD_ACCURACY_M) accept(fix, LocationPointEntity.SOURCE_GPS, FixFilter.affectsPolicy(fix)) else startRefining(fix)
             return
         }
@@ -548,9 +577,10 @@ class LocationService : Service() {
     private fun startRefining(first: Fix?) {
         refining = true
         bestInWindow = first
-        if (!wakeLock.isHeld) wakeLock.acquire(REFINE_WINDOW_MS + 5_000)
+        val window = if (policy.mode == MotionMode.MOVING && !manualUpdate) REFINE_MOVING_MS else REFINE_WINDOW_MS
+        if (!wakeLock.isHeld) wakeLock.acquire(window + 5_000)
         requestGps(1_000)
-        handler.postDelayed(refineTimeout, REFINE_WINDOW_MS)
+        handler.postDelayed(refineTimeout, window)
     }
 
     private fun endRefining(keepBest: Boolean) {
@@ -607,6 +637,9 @@ class LocationService : Service() {
         val smoothed = fix.copy(latitude = estimate.latitude, longitude = estimate.longitude, accuracyM = estimate.accuracyM)
         val battery = batteryPercent()
         val modeChanged = updatePolicy && policy.onFix(smoothed, battery)
+        val sinceBoot = SystemClock.elapsedRealtime()
+        val send = urgent || watchMode || modeChanged || sinceBoot - lastKick >= SEND_GAP_MS
+        if (send) lastKick = sinceBoot
         scope.launch {
             val dao = HomingDatabase.get(this@LocationService).dao()
             val point = LocationPointEntity(
@@ -636,7 +669,8 @@ class LocationService : Service() {
                         ).encode(),
                     ),
                 )
-                peerLink?.kick()
+                // (Otherwise it goes with the next one, or when the link next says it's still there: a minute at most.)
+                if (send) peerLink?.kick()
             }
             if (walkMode) runCatching { WalkController.onMyFix(this@LocationService, point, errorM = fix.accuracyM) }
             // Arrived at or left a marked place? (Sent after the position, so it arrives in that order.)
@@ -883,6 +917,13 @@ class LocationService : Service() {
         /** A fix this accurate is kept straight away; anything rougher gets a short refining window. */
         const val GOOD_ACCURACY_M = 15f
         const val REFINE_WINDOW_MS = 30_000L
+        const val REFINE_MOVING_MS = 10_000L
+
+        /** No GPS reading for this long: no signal here. */
+        const val NO_SIGNAL_MS = 3 * 60_000L
+
+        /** Ordinary positions go out together, at least this far apart, so the radio isn't woken for each one. */
+        const val SEND_GAP_MS = 75_000L
         const val SOS_INTERVAL_MS = 10_000L
         const val WATCH_GPS_MS = 2_000L
 

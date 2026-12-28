@@ -13,7 +13,7 @@ No accounts, no servers, no third parties: data travels only between your two ph
 
 **Milestone 2: location and map**
 - Background location from the phone's own GPS only (never Google's location service)
-- Adaptive updates: every 90 s when moving, every 15 min when still or below 15% battery;
+- Adaptive updates: every 30 s when moving, every 15 min when still or below 15% battery;
   the motion sensor wakes it early when you start moving
 - Pause and resume from the app or the notification; restarts after a phone restart
 - 30-day location history in the encrypted database, older points deleted automatically

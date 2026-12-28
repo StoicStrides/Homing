@@ -3,6 +3,8 @@ package app.homing.map
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.RectF
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.runtime.Composable
@@ -19,6 +21,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.homing.data.ClosedRoadEntity
 import app.homing.data.LocationPointEntity
 import app.homing.data.PlaceEntity
 import app.homing.places.Circle
@@ -85,6 +88,7 @@ fun HomingMap(
     myBadge: Bitmap? = null,
     partnerBadge: Bitmap? = null,
     items: List<MapItem> = emptyList(),
+    closedRoads: List<ClosedRoadEntity> = emptyList(),
     /** Routes of walks in progress, as (latitude, longitude) lists. */
     trails: List<List<Pair<Double, Double>>> = emptyList(),
     /** A small marker for a spot being looked at, such as a timeline stop. */
@@ -117,6 +121,7 @@ fun HomingMap(
     var style by remember { mutableStateOf<Style?>(null) }
     val placeLayers = remember { PlaceLayers() }
     val itemLayer = remember { ItemLayer() }
+    val closedLayer = remember { ClosedRoadLayer() }
     val trailLayer = remember { TrailLayer() }
     val pinLayer = remember { PinLayer() }
     val routeLayer = remember { RouteLayer() }
@@ -178,6 +183,7 @@ fun HomingMap(
             m.addOnCameraIdleListener { gesture(false) }
             m.setStyle(Style.Builder().fromJson(styleJson(context, mapFile))) { loaded ->
                 placeLayers.attach(loaded)
+                closedLayer.attach(loaded)
                 trailLayer.attach(loaded)
                 routeLayer.attach(loaded)
                 itemLayer.attach(loaded)
@@ -214,6 +220,10 @@ fun HomingMap(
 
     LaunchedEffect(places, occupied, highlight, style) {
         if (style != null) placeLayers.show(places, occupied, highlight)
+    }
+
+    LaunchedEffect(closedRoads, style) {
+        if (style != null) closedLayer.show(closedRoads)
     }
 
     LaunchedEffect(trails, style) {
@@ -437,6 +447,49 @@ internal object PlaceShapes {
         return (0 until union.numGeometries).map { union.getGeometryN(it) }.filterIsInstance<JtsPolygon>().map { p ->
             listOf(ring(p.exteriorRing)) + (0 until p.numInteriorRing).map { ring(p.getInteriorRingN(it)) }
         }
+    }
+}
+
+/** A small grey cross on each closed road, only when zoomed in. */
+private class ClosedRoadLayer {
+    private var source: GeoJsonSource? = null
+
+    fun attach(style: Style) {
+        val src = GeoJsonSource("closed-roads")
+        style.addSource(src)
+        style.addImage("closed-road", cross())
+        style.addLayer(
+            SymbolLayer("closed-roads-layer", "closed-roads").withProperties(
+                PropertyFactory.iconImage("closed-road"),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+            ).apply { minZoom = 14.5f },
+        )
+        source = src
+    }
+
+    fun show(closed: List<ClosedRoadEntity>) {
+        source?.setGeoJson(FeatureCollection.fromFeatures(closed.map { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }))
+    }
+
+    private fun cross(): Bitmap {
+        val density = android.content.res.Resources.getSystem().displayMetrics.density
+        val size = (12 * density).toInt().coerceAtLeast(8)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bitmap.density = android.content.res.Resources.getSystem().displayMetrics.densityDpi
+        val canvas = Canvas(bitmap)
+        val inset = 3 * density
+        for ((width, colour) in listOf(4f to "#0D0C11", 1.8f to "#A9A3B0")) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = width * density
+                color = android.graphics.Color.parseColor(colour)
+            }
+            canvas.drawLine(inset, inset, size - inset, size - inset, paint)
+            canvas.drawLine(size - inset, inset, inset, size - inset, paint)
+        }
+        return bitmap
     }
 }
 

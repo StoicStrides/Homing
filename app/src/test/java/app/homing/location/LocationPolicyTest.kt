@@ -45,6 +45,31 @@ class LocationPolicyTest {
     }
 
     @Test
+    fun settingOffIsFollowedFromTheDoor() {
+        val p = LocationPolicy()
+        p.onFix(fix(0.0), 80)
+        p.onFix(fix(6.0), 80)
+        assertTrue(p.onMotionDetected())
+        // Still near the door, and too slow to tell from standing: keep reading often.
+        p.onFix(fix(60.0, dLatM = 20.0), 80)
+        assertEquals(MotionMode.MOVING, p.mode)
+        p.onFix(fix(61.0, dLatM = 60.0), 80)
+        p.onFix(fix(62.0, dLatM = 120.0), 80)
+        p.onFix(fix(64.0, dLatM = 180.0), 80)
+        assertEquals(MotionMode.MOVING, p.mode)
+        // Only up and about indoors: back to resting a few minutes later.
+        val q = LocationPolicy()
+        q.onFix(fix(0.0), 80)
+        q.onFix(fix(6.0), 80)
+        q.onMotionDetected()
+        q.onFix(fix(60.0, dLatM = 5.0), 80)
+        q.onFix(fix(62.0, dLatM = -5.0), 80)
+        assertEquals(MotionMode.MOVING, q.mode)
+        q.onFix(fix(62.6, dLatM = 5.0), 80)
+        assertEquals(MotionMode.STILL, q.mode)
+    }
+
+    @Test
     fun gpsJitterInsideTheCircleDoesNotCountAsMoving() {
         val p = LocationPolicy()
         p.onFix(fix(0.0), 80)

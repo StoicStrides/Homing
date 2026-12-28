@@ -595,17 +595,24 @@ private fun VisitRow(
 /** Today's timeline refreshes at most this often while it's open. */
 private const val LIVE_TIMELINE_MS = 10_000L
 
+/** Everything a journey's line depends on besides the map. */
+private data class Drawing(val journey: TimelineEntry.Journey, val from: app.homing.places.Zone?, val to: app.homing.places.Zone?, val closed: List<Pair<Double, Double>>)
+
 /** Journeys already drawn, so a timeline that refreshes only works out the one still going on. */
-private val drawn = object : LinkedHashMap<TimelineEntry.Journey, TimelineEntry.Journey>(32, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TimelineEntry.Journey, TimelineEntry.Journey>?) = size > 60
+private val drawn = object : LinkedHashMap<Drawing, TimelineEntry.Journey>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Drawing, TimelineEntry.Journey>?) = size > 60
 }
 
 /** Journeys redrawn along the roads they followed, from the offline map; as they were if there's no map. */
-private fun alongRoads(context: android.content.Context, entries: List<TimelineEntry>): List<TimelineEntry> {
-    val roads = app.homing.map.Roads.of(app.homing.map.MapFile.location(context.filesDir)) ?: return entries
-    return entries.map { e ->
-        if (e !is TimelineEntry.Journey || e.path.size < 2) return@map e
-        synchronized(drawn) { drawn[e] } ?: runCatching {
+private suspend fun alongRoads(context: android.content.Context, entries: List<TimelineEntry>): List<TimelineEntry> {
+    val map = app.homing.map.Roads.of(app.homing.map.MapFile.location(context.filesDir)) ?: return entries
+    val roads = app.homing.places.OpenRoads(map, app.homing.places.ClosedRoadStore.flow(context).first().map { it.latitude to it.longitude })
+    return entries.mapIndexed { i, e ->
+        if (e !is TimelineEntry.Journey || e.path.size < 2) return@mapIndexed e
+        val from = (entries.getOrNull(i - 1) as? TimelineEntry.Visit)?.zone
+        val to = (entries.getOrNull(i + 1) as? TimelineEntry.Visit)?.zone
+        val key = Drawing(e, from, to, roads.closed)
+        synchronized(drawn) { drawn[key] } ?: runCatching {
             // The streets around the readings, and in between where they're far apart.
             val along = e.path.zipWithNext().flatMap { (a, b) ->
                 val steps = (LocationPolicy.distanceM(a.first, a.second, b.first, b.second) / 300).toInt().coerceIn(0, 200)
@@ -615,10 +622,10 @@ private fun alongRoads(context: android.content.Context, entries: List<TimelineE
             val seconds = ((e.end - e.start) / 1000.0).coerceAtLeast(1.0)
             val path = Trace.draw(
                 e.readings, e.path.first().takeIf { e.fromStop }, e.path.last().takeIf { e.toStop },
-                near, RoadMatch.modeFor(e.distanceM / seconds), roads::inBuilding,
+                near, RoadMatch.modeFor(e.distanceM / seconds), from, to, roads::inBuilding,
             )
             val metres = path.zipWithNext().sumOf { (a, b) -> LocationPolicy.distanceM(a.first, a.second, b.first, b.second) }
-            e.copy(path = path, distanceM = metres).also { synchronized(drawn) { drawn[e] = it } }
+            e.copy(path = path, distanceM = metres).also { synchronized(drawn) { drawn[key] = it } }
         }.getOrDefault(e)
     }
 }

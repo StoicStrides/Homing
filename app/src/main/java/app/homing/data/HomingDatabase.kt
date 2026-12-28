@@ -277,6 +277,18 @@ interface HomingDao {
     @Query("SELECT * FROM corrections WHERE owner = :owner AND deleted = 0 AND spotLat IS NOT NULL")
     suspend fun learnedCorrections(owner: String): List<CorrectionEntity>
 
+    @Query("SELECT * FROM closed_roads WHERE deleted = 0$ON_EARTH")
+    fun closedRoads(): Flow<List<ClosedRoadEntity>>
+
+    @Query("SELECT * FROM closed_roads")
+    suspend fun allClosedRoads(): List<ClosedRoadEntity>
+
+    @Query("SELECT * FROM closed_roads WHERE id = :id")
+    suspend fun closedRoad(id: String): ClosedRoadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveClosedRoad(road: ClosedRoadEntity)
+
     @Query("DELETE FROM events WHERE createdAt < :before")
     suspend fun deleteEventsBefore(before: Long)
 
@@ -294,9 +306,9 @@ private const val ON_EARTH = " AND latitude BETWEEN -90 AND 90 AND longitude BET
         LocationPointEntity::class, SharingStateEntity::class, DiagnosticEventEntity::class,
         OutboxEntity::class, ReceivedIdEntity::class, SafetyStateEntity::class, SmsKeysEntity::class,
         PlaceEntity::class, PresenceEntity::class, PictureEntity::class, ItemEntity::class, CorrectionEntity::class,
-        PastPartnerEntity::class,
+        PastPartnerEntity::class, ClosedRoadEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class HomingDatabase : RoomDatabase() {
@@ -449,6 +461,13 @@ abstract class HomingDatabase : RoomDatabase() {
                 db.execSQL("DROP TABLE sms_keys_old")
             }
         }
+
+        /** Version 14 adds closed roads. */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `closed_roads` (`id` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            }
+        }
         private const val PAST_PARTNERS_SQL =
             "CREATE TABLE IF NOT EXISTS `past_partners` (`partner` TEXT NOT NULL, `displayName` TEXT NOT NULL, `phoneNumber` TEXT NOT NULL, `onionAddress` TEXT NOT NULL, `x25519Public` BLOB NOT NULL, `replacedAt` INTEGER NOT NULL, `eraseBody` BLOB, `eraseId` INTEGER NOT NULL, PRIMARY KEY(`partner`))"
         private const val SMS_KEYS_13_SQL =
@@ -471,7 +490,7 @@ abstract class HomingDatabase : RoomDatabase() {
             val passphrase = DatabaseKeyStore(context).databasePassphrase()
             return Room.databaseBuilder(context, HomingDatabase::class.java, "homing.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .build()
         }
     }

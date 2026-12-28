@@ -18,7 +18,8 @@ enum class MotionMode { STILL, MOVING, LOW_BATTERY }
 
 /**
  * Decides how often to take a GPS fix, so battery is spent only when it's useful:
- * every 90 seconds while moving, every 15 minutes while still or when the battery is low.
+ * every 30 seconds while moving, every 15 minutes while still or when the battery is low. (Every 90
+ * seconds left 100 m or more between readings on foot, too far apart to tell which street was taken.)
  *
  * "Moving" means the reported speed is above walking-pace noise, or the phone has left a 75 m
  * circle around where it settled. "Still" means it has stayed inside that circle for 5 minutes.
@@ -35,6 +36,10 @@ class LocationPolicy(
     private var anchor: Fix? = null
     private var batteryLow = false
 
+    /** The motion sensor went off, and when the first reading after that was. */
+    private var felt = false
+    private var feltFrom: Long? = null
+
     /** Updates the mode from a new fix and battery level. Returns true if the mode changed. */
     fun onFix(fix: Fix, batteryPercent: Int): Boolean {
         val before = mode
@@ -43,12 +48,18 @@ class LocationPolicy(
         val movedAway = a != null && distanceM(a.latitude, a.longitude, fix.latitude, fix.longitude) > radiusM
         val fast = (fix.speedMps ?: 0f) > movingSpeedMps
         var moving = mode == MotionMode.MOVING
+        if (felt) {
+            felt = false
+            feltFrom = fix.time
+        }
+        // Setting off: the first readings are still near the door, which doesn't mean staying put.
+        val settingOff = feltFrom?.let { fix.time - it in 0 until MOTION_GRACE_MS } == true
         when {
             a == null || movedAway || fast -> {
                 anchor = fix
                 if (a != null) moving = true
             }
-            fix.time - a.time >= settleMs -> moving = false
+            fix.time - a.time >= settleMs && !settingOff -> moving = false
         }
         mode = when {
             batteryLow -> MotionMode.LOW_BATTERY
@@ -62,6 +73,7 @@ class LocationPolicy(
     fun onMotionDetected(): Boolean {
         if (batteryLow || mode == MotionMode.MOVING) return false
         mode = MotionMode.MOVING
+        felt = true
         return true
     }
 
@@ -71,7 +83,13 @@ class LocationPolicy(
     }
 
     companion object {
-        const val MOVING_INTERVAL_MS = 90_000L
+        const val MOVING_INTERVAL_MS = 30_000L
+
+        /** While moving but with no GPS signal to be had (in a shop, on a train), it isn't tried so often. */
+        const val NO_SIGNAL_INTERVAL_MS = 90_000L
+
+        /** Long enough to walk out of the 75 m circle. */
+        const val MOTION_GRACE_MS = 150_000L
         const val STILL_INTERVAL_MS = 15 * 60_000L
 
         /** Whether a position can exist at all. */

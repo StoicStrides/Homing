@@ -335,6 +335,7 @@ class HomingRepository(
         dao.allItems().forEach { queue(ItemStore.toWire(it)) }
         dao.pictures().filter { it.key != ItemStore.AVATAR_PARTNER }.forEach { queue(ItemStore.toWire(it.key, it.updatedAt, it.image)) }
         dao.allCorrections().forEach { queue(CorrectionStore.toWire(it)) }
+        dao.allClosedRoads().forEach { queue(app.homing.places.ClosedRoadStore.toWire(it)) }
         if (dao.sharingState()?.paused == true) queue(WireMessage.Event(0, clock(), LocationService.EVENT_KIND_PAUSED))
         dao.safetyState()?.takeIf { it.walkActive }?.let { queue(WireMessage.Event(0, it.walkStartedAt, WalkController.START + it.walkDestinationId)) }
     }
