@@ -1,5 +1,6 @@
 package app.homing.ui
 
+import androidx.activity.SystemBarStyle
 import android.content.Intent
 import app.homing.safety.PartnerAlerts
 import app.homing.safety.SosAlarm
@@ -66,7 +67,8 @@ class MainActivity : FragmentActivity() {
         preferTopRefreshRate()
         // Block screenshots, screen recording and the recent-apps preview.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        enableEdgeToEdge()
+        // Homing is always dark, so the clock and battery are always light, whatever the phone's theme.
+        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT).let { enableEdgeToEdge(it, it) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(lockOnBackground)
 
         val biometricAvailable = BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS

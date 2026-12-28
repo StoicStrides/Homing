@@ -49,14 +49,17 @@ uniform float2 size;
 uniform float bow;
 uniform float dp;
 uniform float2 sun;
+uniform float soft;
+uniform float gain;
 layout(color) uniform half4 tint;
 layout(color) uniform half4 halo;
 
-// How far outside the edge a point is. The corners start gently, and not all at once like a circle's.
+// How far outside the edge a point is. Corners start gently (soft is over 2), and not all at once like a
+// circle's, except where the whole end is round.
 float outside(float2 p) {
     float2 q = abs(p - size * 0.5) - size * 0.5 + bow;
     float2 m = max(q, 0.0);
-    return pow(pow(m.x, 2.4) + pow(m.y, 2.4), 1.0 / 2.4) + min(max(q.x, q.y), 0.0) - bow;
+    return pow(pow(m.x, soft) + pow(m.y, soft), 1.0 / soft) + min(max(q.x, q.y), 0.0) - bow;
 }
 
 half4 glass(float2 p) {
@@ -70,13 +73,15 @@ half4 glass(float2 p) {
     if (d > 1.0) return under;
     // The way to the nearest edge.
     float2 q = abs(p - size * 0.5) - size * 0.5 + bow;
-    float2 n = q.x > 0.0 && q.y > 0.0 ? normalize(pow(q, float2(1.4))) : q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float2 n = q.x > 0.0 && q.y > 0.0 ? normalize(pow(q, float2(soft - 1.0))) : q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
     n *= sign(p - size * 0.5);
     // Flat in the middle and curved at the edge, so that's where it bends what's behind it.
     float curve = min(15.0 * dp, min(size.x, size.y) * 0.5);
     float h = clamp(1.0 + d / curve, 0.0, 1.0);
     float bend = (1.0 - sqrt(max(1.0 - h * h, 0.0))) * curve * 1.9;
     half3 k = half3(behindAt(p - n * bend * 0.92).r, behindAt(p - n * bend).g, behindAt(p - n * bend * 1.08).b);
+    // A dark map would hardly show through: glass over it lets more light in, the most where it curves.
+    k *= half(gain * (1.0 + 0.35 * (gain - 1.0) * h * h));
     half grey = dot(k, half3(0.3, 0.59, 0.11));
     // The curved part gathers light.
     k = mix(half3(grey), k, half(1.35 + 0.5 * h * h));

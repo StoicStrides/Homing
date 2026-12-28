@@ -603,7 +603,7 @@ private fun MapMenu(open: Boolean, onDismiss: () -> Unit, entries: List<Pair<Str
                                 .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
                                 .border(1.dp, HomingColors.Outline, shape),
                             Depth.CARD,
-                            halo = HomingColors.Pink.copy(alpha = 0.22f),
+                            halo = HomingColors.Pink.copy(alpha = 0.13f),
                         )
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 8.dp),

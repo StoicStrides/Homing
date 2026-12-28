@@ -36,10 +36,13 @@ class Looks {
         File(context.filesDir, "looks").apply { mkdirs() }.resolve("$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 84, it) }
     }
 
-    private fun tap(text: String, wait: Long = 1_800) {
-        val found = device.wait(Until.findObject(By.text(text)), 6_000) ?: device.findObject(By.desc(text))
+    /** Taps [text], and waits for [then] to be there (emulators can be slow). */
+    private fun tap(text: String, then: String? = null) {
+        val by = if (text == "Menu") By.desc(text) else By.text(text)
+        val found = device.wait(Until.findObject(by), 15_000)
         if (found == null) say("couldn't find $text") else found.click()
-        Thread.sleep(wait)
+        if (then != null) device.wait(Until.hasObject(if (then == "Menu") By.desc(then) else By.text(then)), 15_000)
+        Thread.sleep(2_000)
     }
 
     private fun frames() = Regex("Total frames rendered: (\\d+)").find(device.executeShellCommand("dumpsys gfxinfo app.homing"))?.groupValues?.get(1)?.toInt() ?: -1
@@ -72,10 +75,10 @@ class Looks {
         device.wait(Until.hasObject(By.text("Enter your PIN")), 15_000)
         Thread.sleep(1_500)
         save("$name-1-lock")
-        "4826".forEach { d -> device.findObject(By.text(d.toString()))?.click() }
+        "4826".forEach { d -> device.findObject(By.text(d.toString()))?.click(); Thread.sleep(400) }
         device.findObject(By.text("Enter"))?.click()
-        device.wait(Until.gone(By.text("Enter your PIN")), 10_000)
-        Thread.sleep(9_000)
+        device.wait(Until.hasObject(By.desc("Menu")), 40_000)
+        Thread.sleep(8_000)
         save("$name-2-map")
 
         // Moving the map has to move what's in the glass, too.
@@ -90,14 +93,14 @@ class Looks {
             say("$name moved map=%.1f button=%.1f".format(change(before, after, c.x - 200, c.y - 200, c.x + 200, c.y + 200), inGlass))
         }
         save("$name-3-moved")
-        tap("Menu"); save("$name-4-menu")
-        tap("Places"); save("$name-5-places")
-        tap("Done")
-        tap("Menu"); tap("Me"); save("$name-6-person")
-        tap("Done")
-        tap("Menu"); tap("Timeline"); save("$name-7-timeline")
-        tap("Done")
-        tap("Menu"); tap("Settings"); save("$name-8-settings")
+        tap("Menu", "Places"); save("$name-4-menu")
+        tap("Places", "Done"); save("$name-5-places")
+        tap("Done", "Menu")
+        tap("Menu", "Me"); tap("Me", "Done"); save("$name-6-person")
+        tap("Done", "Menu")
+        tap("Menu", "Timeline"); tap("Timeline", "Done"); save("$name-7-timeline")
+        tap("Done", "Menu")
+        tap("Menu", "Settings"); tap("Settings", "Duress PIN"); save("$name-8-settings")
         device.swipe(c.x, c.y + 500, c.x, c.y - 500, 20); Thread.sleep(1_500); save("$name-9-settings")
         Thread.sleep(16_000)
         val a = frames()

@@ -193,9 +193,9 @@ fun GlassOver(modifier: Modifier, under: (@Composable () -> Unit)?, content: @Co
 
 /** How much of its own colour glass has: little for buttons, more where there's a lot to read. */
 object Depth {
-    const val CONTROL = 0.46f
-    const val CARD = 0.56f
-    const val SHEET = 0.70f
+    const val CONTROL = 0.26f
+    const val CARD = 0.42f
+    const val SHEET = 0.62f
 }
 
 /**
@@ -209,9 +209,12 @@ fun Modifier.pane(
 ): Modifier {
     val behind = LocalBehind.current ?: return this then plain
     val shape = RoundedCornerShape(round)
-    return this then Glass(behind, round, HomingColors.SurfaceRaised.copy(alpha = depth), halo, follow) then Modifier.clip(shape) then
+    return this then Glass(behind, round, TINT.copy(alpha = depth), halo, follow) then Modifier.clip(shape) then
         if (edge != null) Modifier.border(1.dp, edge, shape) else Modifier
 }
+
+/** The glass's own colour: dark, for white text on it, but lighter than the map. */
+private val TINT = Color(0xFF26222E)
 
 /** What a surface on top of another is filled with: a solid colour, or on glass a little light. */
 val HomingColors.inset: Color
@@ -279,6 +282,8 @@ private class GlassNode(private var what: Glass) : Modifier.Node(), DrawModifier
     private fun RuntimeShader.piece(size: Size, round: Float, dp: Float) = apply {
         setFloatUniform("size", size.width, size.height)
         setFloatUniform("bow", minOf(round, size.minDimension / 2))
+        setFloatUniform("soft", if (round >= size.minDimension / 2 - 1) 2f else 2.4f)
+        setFloatUniform("gain", if (what.behind.picture == null) 1f else 1.9f)
         setFloatUniform("dp", dp)
         what.behind.sun.direction.let { setFloatUniform("sun", it.x, it.y) }
         setColorUniform("tint", what.tint.toArgb())

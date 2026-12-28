@@ -1,6 +1,6 @@
 # Shared by the stress scripts: APP, TEST, APKS, MAP and P are set by them.
 A="adb shell"; adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
-run() { timeout 150 $A am instrument -w -e class "app.homing.stress.$1" $P.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tr -d '\r' > $OUT/full.txt; grep -vE "^$|Time:" $OUT/full.txt | tail -8 > $OUT/last.txt; }
+run() { timeout 240 $A am instrument -w -e class "app.homing.stress.$1" $P.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tr -d '\r' > $OUT/full.txt; grep -vE "^$|Time:" $OUT/full.txt | tail -8 > $OUT/last.txt; }
 why() { grep -m2 -E "Exception|Error|Process crashed" $OUT/full.txt | cut -c1-260 | tr '\n' ' '; }
 fatals() { adb logcat -b crash -d | grep -c "FATAL EXCEPTION"; }
 said() { adb logcat -d -s STRESS:I | grep -o "STRESS *: .*" | sed 's/STRESS *: //' | tail -${1:-1}; }

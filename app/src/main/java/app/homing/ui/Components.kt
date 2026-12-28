@@ -76,7 +76,7 @@ fun HomingCard(modifier: Modifier = Modifier, glow: Boolean = false, content: @C
                     .background(HomingColors.Surface)
                     .border(1.dp, HomingColors.Outline, shape),
                 Depth.CARD,
-                halo = if (glow) HomingColors.Pink.copy(alpha = 0.28f) else Color.Transparent,
+                halo = if (glow) HomingColors.Pink.copy(alpha = 0.18f) else Color.Transparent,
             )
             .padding(24.dp),
     ) { CompositionLocalProvider(LocalBehind provides null) { content() } }
@@ -213,7 +213,7 @@ private fun PinDot(filled: Boolean) {
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "dot",
     )
-    val color by animateColorAsState(if (filled) HomingColors.Pink else HomingColors.SurfaceRaised, label = "dotColor")
+    val color by animateColorAsState(if (filled) HomingColors.Pink else HomingColors.insetRaised, label = "dotColor")
     Box(
         Modifier
             .size(14.dp)
@@ -232,7 +232,7 @@ private fun KeyButton(label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(76.dp)
-            .pane(38.dp, Modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(bg).border(1.dp, HomingColors.Outline, CircleShape), 0.30f)
+            .pane(38.dp, Modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(bg).border(1.dp, HomingColors.Outline, CircleShape), 0.22f)
             .then(if (LocalGlassy.current) Modifier.lightsUp(interaction) else Modifier)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,

@@ -178,7 +178,7 @@ private fun WalkBanner(title: String, body: String, onClick: (() -> Unit)? = nul
                     .background(Brush.verticalGradient(listOf(HomingColors.SurfaceRaised, HomingColors.Surface)))
                     .border(1.dp, HomingColors.Pink.copy(alpha = 0.45f), shape),
                 Depth.CARD,
-                halo = HomingColors.Pink.copy(alpha = 0.28f),
+                halo = HomingColors.Pink.copy(alpha = 0.18f),
             )
             .padding(16.dp),
     ) {
