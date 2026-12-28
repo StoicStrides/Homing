@@ -43,6 +43,9 @@ object PartnerAlerts {
     private val lock = Mutex()
 
     private const val CHANNEL_SOS = "partner_sos"
+
+    /** For when Homing rings by itself (see [SosAlarm]), so the notification needn't as well. */
+    private const val CHANNEL_SOS_RINGING = "partner_sos_ringing"
     private const val CHANNEL_ALERTS = "partner_alerts"
     private const val CHANNEL_INFO = "partner_info"
     private const val ID_SOS = 10
@@ -134,6 +137,7 @@ object PartnerAlerts {
                 SafetyStore.update(context) {
                     it.copy(partnerSosActive = false, partnerSosDuress = false, partnerSosOverFrom = minOf(from, at), partnerSosOverTo = at)
                 }
+                SosAlarm.stop(context)
                 manager(context).cancel(ID_SOS)
                 info(
                     context, "$name ended their SOS",
@@ -215,7 +219,8 @@ object PartnerAlerts {
     /** Whether an SOS alarm can show on this phone at all. */
     fun canAlert(context: Context): Boolean {
         val manager = manager(context)
-        return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_SOS)?.importance != NotificationManager.IMPORTANCE_NONE
+        return manager.areNotificationsEnabled() &&
+            listOf(CHANNEL_SOS, CHANNEL_SOS_RINGING).none { manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE }
     }
 
     /** Confirms a text arrived. An SOS that couldn't sound its alarm is confirmed as just that. */
@@ -224,9 +229,21 @@ object PartnerAlerts {
         SmsLink.send(context, SmsPayload(kind, time = System.currentTimeMillis(), ref = ref))
     }
 
-    /** Loud, insistent alert: the partner may need help. Repeats its sound until opened. */
+    /**
+     * Loud, insistent alert: the partner may need help. Homing rings by itself, on silent too. The
+     * notification makes the sound as well unless Homing is sure to keep running: without its sharing
+     * service the phone can stop it at any moment, and Android 17 doesn't let it make a sound at all.
+     */
     private fun alarm(context: Context, name: String, duress: Boolean) {
         val manager = manager(context)
+        val rings = canAlert(context) && runCatching { SosAlarm.start(context) }.getOrDefault(false) && LocationService.status.value.running
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_SOS_RINGING, "Partner SOS (rings on silent)", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Homing rings like an alarm clock, even on silent."
+                enableVibration(false)
+                setSound(null, null)
+            },
+        )
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_SOS, "Partner SOS", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Loud alerts when your partner sends an SOS or uses their duress PIN."
@@ -245,7 +262,10 @@ object PartnerAlerts {
         } else {
             "$name held the SOS button. Their location now updates every 10 seconds. Open Homing to see where they are."
         }
-        val builder = NotificationCompat.Builder(context, CHANNEL_SOS)
+        val stop = PendingIntent.getBroadcast(
+            context, 7, Intent(context, SosAlarmReceiver::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(context, if (rings) CHANNEL_SOS_RINGING else CHANNEL_SOS)
             .setSmallIcon(R.drawable.ic_stat_homing)
             .setContentTitle(title)
             .setContentText(body)
@@ -253,8 +273,11 @@ object PartnerAlerts {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setColor(0xFFFF4D4F.toInt())
-            .setContentIntent(openApp(context, 3))
+            .setContentIntent(openApp(context, 3, answers = true))
+            .setDeleteIntent(stop)
+            .addAction(0, "Stop alarm", stop)
             .setAutoCancel(true)
+        // (Opening by itself on a locked phone isn't an answer: nobody may have seen it yet.)
         if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) builder.setFullScreenIntent(openApp(context, 4), true)
         manager.notify(ID_SOS, builder.build().apply { flags = flags or Notification.FLAG_INSISTENT })
     }
@@ -313,10 +336,14 @@ object PartnerAlerts {
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
-    private fun openApp(context: Context, code: Int) = PendingIntent.getActivity(
-        context, code, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    private fun openApp(context: Context, code: Int, answers: Boolean = false) = PendingIntent.getActivity(
+        context, code,
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(EXTRA_ANSWERS_SOS, answers),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+
+    /** On the intent that opens Homing: the SOS notification was tapped, so the alarm can stop. */
+    const val EXTRA_ANSWERS_SOS = "answersSos"
 
     const val SOURCE_TEXT = "text"
     const val VIA_INTERNET = "internet"

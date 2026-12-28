@@ -56,8 +56,10 @@ ready; share; $A date -s @$(($($A date +%s | tr -d '\r') + 86400)) >/dev/null 2>
 
 }
 
-# --- Screens (REPEAT=n does only these, n times over)
+# --- The SOS alarm on silent, and screens (REPEAT=n does only these, n times over)
 for i in $(seq 1 $((${REPEAT:-0} > 0 ? REPEAT : 1))); do
+ready; $A cmd notification allow_dnd $P >/dev/null 2>&1; [ "$SDK" -ge 37 ] && $A cmd audio set-enable-hardening throw
+run Device#partnerSosOnSilent; expect "Partner's SOS on silent" "silent=true rings=true full=true muted=false channel=partner_sos_ringing afterwards rings=false volumeBack=true" "$(said) $(why)"
 ready; map; run Screens#mapOpens; expect "Map opens" "map open=true crashes: 0" "$(said) crashes: $(fatals)"
 run Screens#rotateOnTheMap; expect "Rotating on the map" "open=true locked=false crashes: 0" "$(said) crashes: $(fatals)"
 run Screens#draftSurvivesSwitchingApps; expect "26 Half-made place after switching apps" "opened=true keptAfterSwitching=true" "$(said)"

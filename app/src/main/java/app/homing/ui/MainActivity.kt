@@ -1,5 +1,8 @@
 package app.homing.ui
 
+import android.content.Intent
+import app.homing.safety.PartnerAlerts
+import app.homing.safety.SosAlarm
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -42,8 +45,24 @@ class MainActivity : FragmentActivity() {
         override fun onStop(owner: LifecycleOwner) = vm.lock()
     }
 
+    private fun answer(intent: Intent?) {
+        if (intent?.getBooleanExtra(PartnerAlerts.EXTRA_ANSWERS_SOS, false) == true) SosAlarm.stop(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        answer(intent)
+    }
+
+    /** Any touch or key: someone's looking, so an SOS alarm has done its job. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        SosAlarm.answered(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) answer(intent)
         preferTopRefreshRate()
         // Block screenshots, screen recording and the recent-apps preview.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)

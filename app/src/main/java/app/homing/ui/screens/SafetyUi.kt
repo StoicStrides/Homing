@@ -64,6 +64,7 @@ import app.homing.data.SafetyStateEntity
 import app.homing.data.SafetyStore
 import app.homing.safety.LostPhone
 import app.homing.safety.Reliability
+import app.homing.safety.SosAlarm
 import app.homing.safety.SosController
 import app.homing.safety.WalkController
 import app.homing.safety.SosTileService
@@ -301,6 +302,11 @@ fun SafetySettingsCard(partner: PartnerEntity?) {
                 }
             }
         }
+
+        Spacer(Modifier.height(18.dp))
+        Text("SOS alarm", style = MaterialTheme.typography.titleSmall)
+        Text("Rings at full volume, even on silent", style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted)
+        QuietButton("Test the alarm", { SosAlarm.start(app, SosAlarm.TEST_MS, test = true) }, color = HomingColors.Blush)
 
         if (Build.VERSION.SDK_INT >= 33) {
             Spacer(Modifier.height(18.dp))

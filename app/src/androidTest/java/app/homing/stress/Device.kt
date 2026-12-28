@@ -60,6 +60,27 @@ class Device {
         delay(1_500)
     }
 
+    /** Phone on silent, alarm volume low, Homing in the background: the partner's SOS still rings, then puts the volume back. */
+    @Test fun partnerSosOnSilent() = runBlocking {
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val alarm = android.media.AudioManager.STREAM_ALARM
+        fun rings() = audio.activePlaybackConfigurations.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM }
+        context.startForegroundService(android.content.Intent(context, LocationService::class.java))
+        for (i in 1..40) if (!LocationService.status.value.running) delay(250)
+        audio.setStreamVolume(alarm, 2, 0)
+        audio.ringerMode = android.media.AudioManager.RINGER_MODE_SILENT
+        delay(500)
+        val before = audio.getStreamVolume(alarm)
+        PartnerAlerts.onEvent(context, PartnerAlerts.KIND_SOS_START, System.currentTimeMillis())
+        delay(4_000)
+        val channel = context.getSystemService(android.app.NotificationManager::class.java).activeNotifications.firstOrNull { it.id == 10 }?.notification?.channelId
+        val now = "silent=${audio.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT} rings=${rings()} full=${audio.getStreamVolume(alarm) == audio.getStreamMaxVolume(alarm)} muted=${audio.isStreamMute(alarm)} channel=$channel"
+        PartnerAlerts.onEvent(context, PartnerAlerts.KIND_SOS_END, System.currentTimeMillis() + 1_000)
+        delay(1_500)
+        say("alarm $now afterwards rings=${rings()} volumeBack=${audio.getStreamVolume(alarm) == before}")
+        audio.ringerMode = android.media.AudioManager.RINGER_MODE_NORMAL
+    }
+
     @Test fun badPosition() = runBlocking {
         dao.addPoint(LocationPointEntity(owner = "partner", time = System.currentTimeMillis() + 1000, latitude = 200.0, longitude = 11.0, accuracyM = 8f, speedMps = null, batteryPercent = 70))
     }
