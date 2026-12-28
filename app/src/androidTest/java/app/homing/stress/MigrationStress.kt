@@ -20,7 +20,9 @@ class MigrationStress {
         for (from in 1..13) {
             helper.createDatabase("m$from", from).use { db ->
                 db.execSQL("INSERT INTO partner (id,displayName,phoneNumber,onionAddress,x25519Public,ed25519Public,safetyNumber,pairedAt,status) VALUES (0,'Liv','+44','a',x'01',x'02','1',5,'active')")
-                if (from >= 7) db.execSQL("INSERT INTO sms_keys (id,sendCounter,sendKey,receiveCounter,receiveKey) VALUES (0,7,x'03',9,x'04')")
+                // From version 13 the keys belong to a phone (named by its public key) instead of there being just one set.
+                val whose = if (from >= 13) "partner" to "'01'" else "id" to "0"
+                if (from >= 7) db.execSQL("INSERT INTO sms_keys (${whose.first},sendCounter,sendKey,receiveCounter,receiveKey) VALUES (${whose.second},7,x'03',9,x'04')")
             }
             helper.runMigrationsAndValidate("m$from", 14, true, *all).use { db ->
                 db.query("SELECT displayName FROM partner").use { it.moveToFirst(); assertEquals("from version $from", "Liv", it.getString(0)) }
