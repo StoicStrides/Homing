@@ -71,6 +71,7 @@ class Looks {
             PlaceStore.save(context, null, "The gym", listOf(Circle(43.7762, 11.2590, 70)), false, false)
         }
         instrumentation.runOnMainSync { Look.setGlass(context, glass) }
+        say("$name on=${Look.glass}")
         context.startActivity(Intent().setClassName(context, "app.homing.ui.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         device.wait(Until.hasObject(By.text("Enter your PIN")), 15_000)
         Thread.sleep(1_500)
@@ -85,7 +86,7 @@ class Looks {
         val bar = device.findObject(By.desc("Menu"))?.visibleBounds
         val before = picture()
         val c = Point(device.displayWidth / 2, device.displayHeight / 2)
-        device.swipe(c.x, c.y, c.x - 260, c.y - 330, 25)
+        device.swipe(c.x, c.y, c.x - 260, c.y - 330, 8)
         Thread.sleep(2_500)
         if (bar != null) {
             val after = picture()
@@ -102,7 +103,9 @@ class Looks {
         tap("Done", "Menu")
         tap("Menu", "Settings"); tap("Settings", "Duress PIN"); save("$name-8-settings")
         device.swipe(c.x, c.y + 500, c.x, c.y - 500, 20); Thread.sleep(1_500); save("$name-9-settings")
-        Thread.sleep(16_000)
+        // Back at the top, where nothing moves by itself. The light behind the glass drifts for a while after a touch.
+        device.swipe(c.x, c.y - 500, c.x, c.y + 700, 20)
+        Thread.sleep(20_000)
         val a = frames()
         Thread.sleep(5_000)
         say("$name at rest: ${frames() - a} frames in 5 s")

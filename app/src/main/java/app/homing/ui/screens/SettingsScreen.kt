@@ -83,7 +83,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(8.dp))
@@ -303,7 +303,7 @@ private fun GlassCard() {
                 Text("Liquid glass", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (Look.glass && !LocalGlassy.current) "Solid while the phone is warm or saving power" else "Buttons and cards bend what's behind them",
+                    if (Look.glass && !LocalGlassy.current) "Solid while the phone is warm or saving power" else "Bends what's behind it",
                     style = MaterialTheme.typography.bodyMedium, color = HomingColors.TextMuted,
                 )
             }

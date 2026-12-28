@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.glass.inset
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -209,8 +210,8 @@ private fun HomingField(value: String, onChange: (String) -> Unit, label: String
             unfocusedBorderColor = HomingColors.Outline,
             focusedLabelColor = HomingColors.Blush,
             cursorColor = HomingColors.Pink,
-            focusedContainerColor = HomingColors.Surface,
-            unfocusedContainerColor = HomingColors.Surface,
+            focusedContainerColor = HomingColors.inset,
+            unfocusedContainerColor = HomingColors.inset,
         ),
         modifier = Modifier.fillMaxWidth(),
     )

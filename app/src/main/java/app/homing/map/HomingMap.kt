@@ -707,10 +707,15 @@ private class MarkerAnimator(private val id: String, private val colour: String,
     private var stale = false
     private var ringBase = dotRadius
 
+    private var pulsedAt = 0L
     private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 1800
         repeatCount = ValueAnimator.INFINITE
         addUpdateListener { a ->
+            // Each step draws the whole map again. 60 a second is as smooth for something this slow, and half the work of 120.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - pulsedAt < 15) return@addUpdateListener
+            pulsedAt = now
             val t = a.animatedValue as Float
             pulse?.setProperties(
                 PropertyFactory.circleRadius(ringBase + 1f + 18f * t),
@@ -763,6 +768,9 @@ private class MarkerAnimator(private val id: String, private val colour: String,
         style.addLayer(picture)
         source = src
         accuracy = acc
+        // Otherwise the map eases into each step by itself, drawing every frame in between.
+        ring.circleRadiusTransition = org.maplibre.android.style.layers.TransitionOptions(0, 0)
+        ring.circleOpacityTransition = org.maplibre.android.style.layers.TransitionOptions(0, 0)
         pulse = ring
         dot = centre
         badge = picture

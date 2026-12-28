@@ -87,12 +87,16 @@ class Sun : SensorEventListener {
     internal var rotation = Surface.ROTATION_0
 
     override fun onSensorChanged(event: SensorEvent) {
-        val (x, y) = when (rotation) {
-            Surface.ROTATION_90 -> -event.values[1] to event.values[0]
-            Surface.ROTATION_180 -> -event.values[0] to -event.values[1]
-            Surface.ROTATION_270 -> event.values[1] to -event.values[0]
-            else -> event.values[0] to event.values[1]
+        when (rotation) {
+            Surface.ROTATION_90 -> tilt(-event.values[1], event.values[0])
+            Surface.ROTATION_180 -> tilt(-event.values[0], -event.values[1])
+            Surface.ROTATION_270 -> tilt(event.values[1], -event.values[0])
+            else -> tilt(event.values[0], event.values[1])
         }
+    }
+
+    /** Gravity along the screen: [x] to its right and [y] to its top. */
+    internal fun tilt(x: Float, y: Float) {
         // Held as people hold a phone, gravity along the screen is about (0, 6.5): that's where the light rests.
         val to = Offset(REST.x + x / G * 1.5f, REST.y + (y - 6.5f) / G * 0.7f)
         val s = smooth?.let { it + (to - it) * 0.12f } ?: to
@@ -122,7 +126,7 @@ internal fun rememberSun(on: Boolean): Sun {
         val sensors = context.getSystemService(SensorManager::class.java)
         val gravity = if (on) sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY) else null
         if (gravity != null) {
-            sun.rotation = runCatching { context.display?.rotation }.getOrNull() ?: Surface.ROTATION_0
+            sun.rotation = runCatching { context.display.rotation }.getOrNull() ?: Surface.ROTATION_0
             runCatching { sensors?.registerListener(sun, gravity, SensorManager.SENSOR_DELAY_GAME) }
         }
         onPauseOrDispose { sensors?.unregisterListener(sun) }

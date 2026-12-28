@@ -383,7 +383,7 @@ fun PlaceEditorSheet(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = HomingColors.Pink, unfocusedBorderColor = HomingColors.Outline,
                     focusedLabelColor = HomingColors.Blush, cursorColor = HomingColors.Pink,
-                    focusedContainerColor = HomingColors.Surface, unfocusedContainerColor = HomingColors.Surface,
+                    focusedContainerColor = HomingColors.inset, unfocusedContainerColor = HomingColors.inset,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
