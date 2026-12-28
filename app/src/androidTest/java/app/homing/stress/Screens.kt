@@ -81,6 +81,8 @@ class Screens {
         if ("mInputShown=true" in device.executeShellCommand("dumpsys input_method")) device.pressBack()
     }
 
+    private var filled = ""
+
     private fun fillProfile() {
         open(); device.wait(Until.hasObject(By.text("Get started")), 15_000)
         device.findObject(By.text("Get started"))?.click()
@@ -89,6 +91,7 @@ class Screens {
         fields.getOrNull(0)?.let { it.click(); it.text = "Toby" }
         device.findObjects(By.clazz("android.widget.EditText")).getOrNull(1)?.let { it.click(); it.text = "07700900001" }
         Thread.sleep(1000)
+        filled = device.findObjects(By.clazz("android.widget.EditText")).joinToString { it.text.orEmpty() }
     }
 
     @Test fun setupAtLargeText() {
@@ -105,10 +108,11 @@ class Screens {
         fillProfile(); hideKeyboard(); Thread.sleep(500)
         device.wait(Until.findObject(By.text("Continue")), 5_000)?.click()
         val before = device.wait(Until.hasObject(By.text("Choose your PIN")), 10_000) == true
+        val instead = if (before) "" else " instead: ${texts()} | keyboard ${device.executeShellCommand("dumpsys input_method").contains("mInputShown=true")} | filled $filled"
         device.setOrientationLeft(); Thread.sleep(1200); device.setOrientationNatural(); Thread.sleep(1200)
         val rotated = device.hasObject(By.text("Choose your PIN"))
         device.pressHome(); Thread.sleep(2500); open(); Thread.sleep(1500)
-        say("setup atPin=$before afterRotating=$rotated afterSwitchingApps=${device.hasObject(By.text("Choose your PIN"))}")
+        say("setup atPin=$before afterRotating=$rotated afterSwitchingApps=${device.hasObject(By.text("Choose your PIN"))}$instead")
         device.unfreezeRotation()
     }
 
