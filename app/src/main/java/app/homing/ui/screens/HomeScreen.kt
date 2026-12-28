@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.fadesUnderStatusBar
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -124,7 +125,7 @@ fun HomeScreen(
             return@AnimatedContent
         }
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
+            Modifier.fillMaxSize().fadesUnderStatusBar().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {

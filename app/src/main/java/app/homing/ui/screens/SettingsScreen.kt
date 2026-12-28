@@ -1,5 +1,6 @@
 package app.homing.ui.screens
 
+import app.homing.ui.fadesUnderStatusBar
 import app.homing.ui.glass.Look
 import app.homing.ui.glass.LocalGlassy
 import app.homing.ui.buzzed
@@ -83,7 +84,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
+        Modifier.fillMaxSize().fadesUnderStatusBar().verticalScroll(rememberScrollState()).systemBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(8.dp))

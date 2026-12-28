@@ -1,5 +1,12 @@
 package app.homing.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import android.app.Activity
 import android.content.Context
 import android.os.Build
@@ -61,6 +68,20 @@ fun Modifier.tactile(
             Buzz.tap()
             onClick()
         }
+}
+
+/** Whatever scrolls up behind the clock and battery fades out there, so they can be read. */
+@Composable
+fun Modifier.fadesUnderStatusBar(): Modifier {
+    val bar = WindowInsets.statusBars.getTop(LocalDensity.current)
+    return drawWithContent {
+        drawContent()
+        val tall = bar + 14.dp.toPx()
+        drawRect(
+            Brush.verticalGradient(0f to HomingColors.Background, bar / tall * 0.8f to HomingColors.Background.copy(alpha = 0.88f), 1f to Color.Transparent, endY = tall),
+            size = Size(size.width, tall),
+        )
+    }
 }
 
 /** Haptic feedback from anywhere with a view: a light tick, or a firmer "done". */
