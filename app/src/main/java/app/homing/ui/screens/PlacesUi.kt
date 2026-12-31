@@ -605,6 +605,17 @@ private fun VisitRow(
     }
 }
 
+/** The way walked since [from], drawn just as the timeline draws it, so both phones show the same line. */
+internal suspend fun walkedWay(context: android.content.Context, owner: String, from: Long): List<List<Pair<Double, Double>>> {
+    val dao = HomingDatabase.get(context).dao()
+    val to = System.currentTimeMillis() + 60_000
+    val fixes = dao.pointsBetween(owner, from, to)
+        .map { Fix(it.time, it.latitude, it.longitude, it.accuracyM, solid = LocationPointEntity.isSolid(it.source, it.accuracyM), speedMps = it.speedMps) }
+    val zones = dao.places().map(PlaceStore::zoneOf)
+    val entries = Timeline.build(fixes, zones, CorrectionStore.forDay(context, owner, from, to, zones), CorrectionStore.falseSpots(context, owner, zones))
+    return alongRoads(context, entries).filterIsInstance<TimelineEntry.Journey>().map { it.path }.filter { it.size >= 2 }
+}
+
 /** Today's timeline refreshes at most this often while it's open. */
 private const val LIVE_TIMELINE_MS = 10_000L
 

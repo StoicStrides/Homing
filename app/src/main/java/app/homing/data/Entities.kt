@@ -285,6 +285,20 @@ data class ItemEntity(
     }
 }
 
+/**
+ * Where this phone thought it was when its owner said they'd arrived at a place, but it didn't show it there.
+ * Indoors a phone is often wrong in the same way each time. Stays on this phone, as others are wrong differently.
+ */
+@Entity(tableName = "arrival_spots")
+data class ArrivalSpotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val placeId: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusM: Int,
+    val learnedAt: Long,
+)
+
 /** A spot where a street on the offline map can't be passed any more (see places.ClosedRoads). */
 @Entity(tableName = "closed_roads")
 data class ClosedRoadEntity(

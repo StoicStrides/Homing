@@ -165,10 +165,28 @@ object PlaceStore {
         update(context, Fix(point.time, point.latitude, point.longitude, point.accuracyM), silent = true)
     }
 
+    /** The walk got there, whatever the readings say: this phone is at [placeId] now. */
+    suspend fun arrivedAt(context: Context, placeId: String, now: Long) = lock.withLock {
+        val dao = HomingDatabase.get(context).dao()
+        if (dao.place(placeId)?.deleted != false) return@withLock
+        val current = dao.presence(LocationPointEntity.OWNER_ME)?.placeId
+        if (current == placeId) return@withLock
+        outsideSince = null
+        dao.savePresence(PresenceEntity(LocationPointEntity.OWNER_ME, placeId, now))
+        val time = now / 1000 * 1000
+        current?.let { SosController.queue(context, AWAY + it, time) }
+        // (Quietly: the walk's own message already says they got there.)
+        SosController.queue(context, AT + placeId, time + if (current != null) 1000 else 0)
+        LocationService.kickLink()
+    }
+
     private suspend fun update(context: Context, fix: Fix, silent: Boolean) {
         val dao = HomingDatabase.get(context).dao()
-        val zones = dao.places().map(::zoneOf)
-        val current = dao.presence(LocationPointEntity.OWNER_ME)?.placeId?.takeIf { id -> zones.any { it.id == id } }
+        val marked = dao.places().map(::zoneOf)
+        val current = dao.presence(LocationPointEntity.OWNER_ME)?.placeId?.takeIf { id -> marked.any { it.id == id } }
+        // Once there, being where this phone wrongly thinks that place is doesn't mean leaving it.
+        val learned = current?.let { Arrivals.circles(context, it) }.orEmpty()
+        val zones = if (learned.isEmpty()) marked else marked.map { if (it.id == current) it.copy(circles = it.circles + learned) else it }
         val decision = if (silent) GeoFence.Decision(GeoFence.step(current, fix, zones), null) else GeoFence.decide(current, fix, zones, outsideSince)
         outsideSince = decision.outsideSince
         val next = decision.placeId
