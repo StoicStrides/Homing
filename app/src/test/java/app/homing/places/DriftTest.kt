@@ -79,6 +79,36 @@ class DriftTest {
         assertEquals(DriftGuard.Verdict.IGNORE, guard.check(fix(2_000.0, 18 * min), rough = true, stillSince = null, atFalseSpot = true))
     }
 
+    /** Readings through the guard, as the service does it: the ones used. */
+    private fun used(readings: List<Pair<app.homing.location.Fix, Boolean>>): List<Double> {
+        val guard = DriftGuard()
+        return readings.filter { (f, rough) -> !guard.leaps(f, rough, DriftGuard.HOLD_MS).also { if (!it) guard.taken(f, rough) } }
+            .map { (it.first.latitude - 51.5) * 111_320 }
+    }
+
+    private fun at(m: Double, s: Int, acc: Float = 20f, speed: Float? = null) = app.homing.location.Fix(s * 1000L, 51.5 + m / 111_320.0, -0.12, acc, speed)
+
+    @Test
+    fun estimatesLeapingToAWrongSpotAndBackAreLeftOut() {
+        val far = used((0..60).map { at(if (it % 3 == 0) 0.0 else 600.0, it * 30) to true })
+        assertTrue(far.all { it < 1 })
+        assertEquals(21, far.size)
+        // One that satellites contradict is put right straight away, and one odd satellite reading isn't believed.
+        assertEquals(listOf(0.0, 600.0), used(listOf(at(0.0, 0) to true, at(600.0, 20, 8f, 0f) to false)).map { Math.round(it).toDouble() })
+        assertEquals(1, used(listOf(at(0.0, 0, 8f, 0f) to false, at(600.0, 20, 8f, 0.2f) to false, at(-600.0, 40, 8f, 0f) to false)).size)
+    }
+
+    @Test
+    fun reallyGoingSomewhereIsFollowed() {
+        // On foot, by car, and out of a tunnel.
+        assertEquals(41, used((0..40).map { at(it * 28.0, it * 20, 10f, 1.4f) to false }).size)
+        assertEquals(41, used((0..40).map { at(it * 300.0, it * 20, 10f, 15f) to false }).size)
+        assertEquals(5_000.0, used(listOf(at(0.0, 0, 10f, 0f) to false, at(5_000.0, 600, 10f, 0f) to false, at(5_000.0, 620, 10f, 0f) to false)).last(), 1.0)
+        // On a train with only estimates to go by, a few minutes late at most.
+        val train = used((0..40).map { at(it * 900.0, it * 30, 50f) to true })
+        assertEquals(36_000.0, train.last(), 1_000.0 * 6)
+    }
+
     @Test
     fun driftGuardGivesWayWhenIgnoredReadingsAgreeForHalfAnHour() {
         val guard = DriftGuard()

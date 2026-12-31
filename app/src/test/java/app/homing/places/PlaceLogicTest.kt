@@ -21,6 +21,14 @@ class PlaceLogicTest {
         Fix(time, home.latitude + north / 111_320.0, home.longitude, accuracy)
 
     @Test
+    fun insideThePlaceNextDoorIsntStillHere() {
+        val both = listOf(Zone("centre", "Centre", 51.5, -0.12, 100), Zone("gym", "Gym", 51.5 + 170 / 111_320.0, -0.12, 60))
+        fun fix(m: Double) = Fix(0, 51.5 + m / 111_320.0, -0.12, 30f)
+        assertEquals("centre", GeoFence.step("centre", fix(105.0), both))
+        assertEquals("gym", GeoFence.step("centre", fix(125.0), both))
+    }
+
+    @Test
     fun arrivesInsideAndLeavesOnlyWhenClearlyOutside() {
         assertEquals("home", GeoFence.step(null, fixNorth(60.0), zones))
         assertNull(GeoFence.step(null, fixNorth(120.0), zones))

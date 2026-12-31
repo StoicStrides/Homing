@@ -1,5 +1,7 @@
 package app.homing.ui.screens
 
+import app.homing.places.Fix as PlaceFix
+import app.homing.places.Steady
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.verticalScroll
@@ -224,7 +226,14 @@ fun MapScreen(
             listOfNotNull(
                 if (s.walkActive) dao.pointsBetween(LocationPointEntity.OWNER_ME, s.walkStartedAt - 60_000, now) else null,
                 if (s.partnerWalkActive) dao.pointsBetween(LocationPointEntity.OWNER_PARTNER, s.partnerWalkStartedAt - 60_000, now) else null,
-            ).map { points -> points.map { it.latitude to it.longitude } }.filter { it.size >= 2 }
+            ).map { points ->
+                // Without the stray readings, like the timeline.
+                Steady.keep(
+                    points.map {
+                        PlaceFix(it.time, it.latitude, it.longitude, it.accuracyM, solid = LocationPointEntity.isSolid(it.source, it.accuracyM), speedMps = it.speedMps)
+                    },
+                ).map { it.latitude to it.longitude }
+            }.filter { it.size >= 2 }
         }
     }
     // Homing locks when you switch apps; a place or item half made is still there when you're back.

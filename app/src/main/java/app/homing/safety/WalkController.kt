@@ -15,6 +15,7 @@ import app.homing.data.LocationPointEntity
 import app.homing.data.SafetyStore
 import app.homing.location.LocationPolicy
 import app.homing.location.LocationService
+import app.homing.places.PlaceStore
 import app.homing.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +60,11 @@ object WalkController {
 
     private const val SPOT = "spot:"
     private const val ARRIVED_AT_SPOT_M = 75.0
-    private const val ARRIVED_ERROR_M = 50f
+    private const val ARRIVED_ERROR_M = 60f
+    private const val ARRIVED_STAY_MS = 60_000L
+
+    /** Since when estimates have put them at the destination. */
+    @Volatile private var thereSince: Long? = null
 
     /** A destination that isn't a marked place: a spot picked on the map. */
     fun spotDestination(latitude: Double, longitude: Double) = "$SPOT$latitude,$longitude"
@@ -97,6 +102,7 @@ object WalkController {
         // Pressed twice: it's already on.
         SafetyStore.get(context).let { if (it.walkActive && it.walkDestinationId == destinationId.orEmpty()) return@withLock }
         anchor = null
+        thereSince = null
         SafetyStore.update(context) {
             it.copy(walkActive = true, walkStartedAt = now, walkDestinationId = destinationId.orEmpty(), walkLastMoveAt = now, walkCheckAskedAt = 0)
         }
@@ -117,17 +123,22 @@ object WalkController {
     }
 
     /**
-     * A new position during the walk; reaching a spot destination ends it. It only counts as moving if it's
+     * A new position during the walk; reaching the destination ends it. It only counts as moving if it's
      * further away than poor readings wander on their own ([errorM] is the reading's own stated error, before
      * smoothing). Once "Are you OK?" is showing, only an answer counts.
      */
     suspend fun onMyFix(context: Context, point: LocationPointEntity, errorM: Float = point.accuracyM, now: Long = System.currentTimeMillis()) {
-        spot(SafetyStore.get(context).walkDestinationId)?.let { (lat, lon) ->
-            // A poor reading could land there from a street away, and "arrived safely" has to be true.
-            if (errorM <= ARRIVED_ERROR_M && LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M) {
+        val state = SafetyStore.get(context)
+        if (state.walkActive && atDestination(context, state.walkDestinationId, point)) {
+            val solid = LocationPointEntity.isSolid(point.source, errorM)
+            val since = thereSince ?: point.time.also { if (errorM <= ARRIVED_ERROR_M) thereSince = it }
+            // An estimate could land there from a street away, and "arrived safely" has to be true: it has to stay there.
+            if (solid || errorM <= ARRIVED_ERROR_M && point.time - since >= ARRIVED_STAY_MS) {
                 end(context, arrived = true)
                 return
             }
+        } else {
+            thereSince = null
         }
         val last = anchor
         val here = Reading(point.latitude, point.longitude, errorM.toDouble())
@@ -144,10 +155,14 @@ object WalkController {
     internal fun moved(a: Reading, b: Reading): Boolean =
         LocationPolicy.distanceM(a.latitude, a.longitude, b.latitude, b.longitude) >= maxOf(MOVED_M, WANDER * hypot(a.errorM, b.errorM))
 
-    /** Arrived at a marked place: ends the walk if it's the destination. */
-    suspend fun onArrived(context: Context, placeId: String) {
-        val state = SafetyStore.get(context)
-        if (state.walkActive && state.walkDestinationId == placeId) end(context, arrived = true)
+    /**
+     * Whether a position is where the walk is going. Asked directly, and not by which place they're "at": next
+     * door to another place, or in two that overlap, that can be the other one.
+     */
+    private suspend fun atDestination(context: Context, destination: String, point: LocationPointEntity): Boolean {
+        spot(destination)?.let { (lat, lon) -> return LocationPolicy.distanceM(lat, lon, point.latitude, point.longitude) <= ARRIVED_AT_SPOT_M }
+        val place = HomingDatabase.get(context).dao().place(destination)?.takeIf { !it.deleted } ?: return false
+        return PlaceStore.zoneOf(place).edgeDistance(point.latitude, point.longitude) <= 0
     }
 
     /** Every 30 seconds while the location service runs. */
@@ -168,7 +183,7 @@ object WalkController {
                 // The walk only ends once the SOS is running; until then, it's tried again.
                 SosController.start(context, silent = false)
                 if (SafetyStore.get(context).sosActive) {
-                    SafetyStore.update(context) { it.copy(walkActive = false, walkCheckAskedAt = 0) }
+                    SafetyStore.update(context) { it.copy(walkActive = false, walkCheckAskedAt = ENDED_IN_SOS) }
                     cancelCheck(context)
                 }
             }
@@ -176,6 +191,17 @@ object WalkController {
             Step.WAIT -> if (state.walkCheckAskedAt != 0L) askAreYouOk(context)
         }
     }
+
+    /** They've marked themselves safe after a walk that turned into an SOS: the partner's phone still shows the walk. */
+    suspend fun onSosEnded(context: Context) {
+        val state = SafetyStore.get(context)
+        if (state.walkActive || state.walkCheckAskedAt != ENDED_IN_SOS) return
+        SafetyStore.update(context) { it.copy(walkCheckAskedAt = 0) }
+        SosController.queue(context, END + "ended", SafetyStore.wholeSecond(System.currentTimeMillis()))
+        LocationService.kickLink()
+    }
+
+    private const val ENDED_IN_SOS = -1L
 
     enum class Step { WAIT, ASK, SOS }
 
@@ -222,6 +248,7 @@ object WalkController {
                 .setOngoing(true)
                 .build(),
         )
+        SosAlarm.nudge(context)
     }
 
     private fun cancelCheck(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID_CHECK)

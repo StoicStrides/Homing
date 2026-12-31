@@ -1,9 +1,11 @@
 package app.homing.stress
 
 import app.homing.data.LocationPointEntity
+import app.homing.data.PlaceEntity
 import app.homing.data.SafetyStore
 import app.homing.location.Fix
 import app.homing.location.TrackFilter
+import app.homing.places.PlaceStore
 import app.homing.safety.SosController
 import app.homing.safety.WalkController
 import app.homing.transport.WireMessage
@@ -104,6 +106,60 @@ class WalkStressTest {
         assertTrue(SafetyStore.get(w.context).walkActive)
         WalkController.onMyFix(w.context, at(51.5002), errorM = 12f)
         assertTrue(!SafetyStore.get(w.context).walkActive)
+    }
+
+    /** The gym is next door to a shopping centre she walked past, and closer to it than readings can tell. */
+    @Test
+    fun w5_arrivingNextDoorToAnotherPlaceEndsTheWalk() = runBlocking {
+        for ((accuracyM, source) in listOf(12f to "gps", 40f to "passive:fused")) {
+            val w = World()
+            w.dao.savePlace(PlaceEntity("centre", "Centre", 51.5, -0.1, 100, 1))
+            w.dao.savePlace(PlaceEntity("gym", "Gym", 51.5 - 170 / 111_320.0, -0.1, 60, 1))
+            WalkController.start(w.context, "gym")
+            val from = SafetyStore.get(w.context).walkStartedAt
+            for (i in 0..60) {
+                val t = from + i * 20_000L
+                // From the centre to 125 m south of its middle, which is 25 m past its edge and inside the gym.
+                val south = minOf(i * 25.0, 125.0)
+                val p = LocationPointEntity(owner = "me", time = t, latitude = 51.5 - south / 111_320, longitude = -0.1, accuracyM = accuracyM, speedMps = null, batteryPercent = 50, source = source)
+                WalkController.onMyFix(w.context, p, errorM = accuracyM, now = t)
+                PlaceStore.onMyFix(w.context, p)
+                WalkController.tick(w.context, t)
+            }
+            assertTrue("false SOS ($source)", !SafetyStore.get(w.context).sosActive)
+            assertTrue("$source", "walk_end:arrived" in w.events())
+            assertEquals("gym", w.dao.presence("me")?.placeId)
+            w.db.close()
+        }
+    }
+
+    /** One stray estimate inside the destination isn't arriving, however sure of itself it is. */
+    @Test
+    fun w6_oneStrayEstimateAtAPlaceIsntArriving() = runBlocking {
+        val w = World()
+        w.dao.savePlace(PlaceEntity("gym", "Gym", 51.5, -0.1, 60, 1))
+        WalkController.start(w.context, "gym")
+        suspend fun fix(t: Long, lat: Double) = LocationPointEntity(owner = "me", time = t, latitude = lat, longitude = -0.1, accuracyM = 20f, speedMps = null, batteryPercent = 50, source = "passive:network").let {
+            WalkController.onMyFix(w.context, it, now = t)
+            PlaceStore.onMyFix(w.context, it)
+        }
+        for (i in 0..9) fix(i * 40_000L, if (i % 2 == 0) 51.504 else 51.5)
+        assertTrue(SafetyStore.get(w.context).walkActive)
+    }
+
+    /** After a walk that ended in an SOS, the partner's phone is told the walk is over, once. */
+    @Test
+    fun w7_theWalkIsOverForThePartnerTooOnceTheSosEnds() = runBlocking {
+        val w = World()
+        WalkController.start(w.context, null)
+        val from = SafetyStore.get(w.context).walkStartedAt
+        WalkController.tick(w.context, from + 5 * 60_000)
+        WalkController.tick(w.context, from + 7 * 60_000)
+        assertTrue(SafetyStore.get(w.context).sosActive && "walk_end:ended" !in w.events())
+        SosController.end(w.context)
+        SosController.start(w.context, silent = false)
+        SosController.end(w.context)
+        assertEquals(1, w.events().count { it == "walk_end:ended" })
     }
 
     /** The phone's clock is put back an hour during a walk. */
