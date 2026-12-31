@@ -85,6 +85,7 @@ object SosController {
         SafetyStore.update(context) { it.copy(sosActive = false, sosSilent = false) }
         LocationService.kickLink()
         text(context, SmsPayload.Kind.SOS_END, time = now, ref = state.sosStartedAt)
+        WalkController.onSosEnded(context)
     }
 
     /**

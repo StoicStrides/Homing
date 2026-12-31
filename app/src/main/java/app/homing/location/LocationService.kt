@@ -623,7 +623,8 @@ class LocationService : Service() {
         val atFalseSpot = rough && falseSpots.any { it.contains(placesFix) }
         // Sudden moves don't count in SOS, walks or live sharing: little should be held back then.
         val urgent = sosMode || walkMode || liveMode
-        val contradicted = driftGuard.contradicts(fix, rough, if (urgent) DriftGuard.GPS_WINS_URGENT_MS else DriftGuard.GPS_WINS_MS)
+        val leaps = driftGuard.leaps(fix, rough, if (sosMode || liveMode) DriftGuard.HOLD_SOS_MS else DriftGuard.HOLD_MS)
+        val contradicted = leaps || walkMode && !sosMode && atFalseSpot || driftGuard.contradicts(fix, rough, if (urgent) DriftGuard.GPS_WINS_URGENT_MS else DriftGuard.GPS_WINS_MS)
         if (contradicted || !urgent && driftGuard.check(fix, rough, stillSince, atFalseSpot) == DriftGuard.Verdict.IGNORE) {
             scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_DRIFT) }
             return
@@ -635,6 +636,7 @@ class LocationService : Service() {
             }
             is TrackFilter.Result.Accepted -> result.estimate
         }
+        driftGuard.taken(fix, rough)
         lastStoredTime = fix.time
         val smoothed = fix.copy(latitude = estimate.latitude, longitude = estimate.longitude, accuracyM = estimate.accuracyM)
         val battery = batteryPercent()

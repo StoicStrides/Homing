@@ -100,7 +100,10 @@ object GeoFence {
         val current = zones.firstOrNull { it.id == currentId }
         if (current != null) {
             val margin = max(30f, min(fix.accuracyM, 100f))
-            if (current.edgeDistance(fix.latitude, fix.longitude) <= margin) return current.id
+            val out = current.edgeDistance(fix.latitude, fix.longitude)
+            // Just outside still counts, unless that's inside the place next door.
+            val nextDoor = out > 0 && zones.any { it.id != current.id && it.edgeDistance(fix.latitude, fix.longitude) <= 0 }
+            if (out <= margin && !nextDoor) return current.id
         }
         return zones
             .map { it to it.edgeDistance(fix.latitude, fix.longitude) }

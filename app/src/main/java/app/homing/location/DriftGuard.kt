@@ -31,6 +31,48 @@ class DriftGuard {
         return LocationPolicy.distanceM(solid.latitude, solid.longitude, fix.latitude, fix.longitude) > reach
     }
 
+    private var lastTaken: Fix? = null
+    private var lastTakenRough = false
+    private var heldSince: Long? = null
+    private var heldSolid: Fix? = null
+
+    /** The reading was used. */
+    fun taken(fix: Fix, rough: Boolean) {
+        lastTaken = fix
+        lastTakenRough = rough
+        heldSince = null
+        heldSolid = null
+    }
+
+    /**
+     * A jump nobody could have made since the last reading used, even in an SOS or a walk. Indoors, Wi-Fi
+     * estimates leap to the same few wrong spots and back. A rough one has to go on for [holdMs] without a
+     * reading back where they were; a solid one that says it's hardly moving needs the next one to agree.
+     */
+    fun leaps(fix: Fix, rough: Boolean, holdMs: Long): Boolean {
+        val last = lastTaken ?: return false
+        if (reachable(last, fix)) {
+            heldSince = null
+            heldSolid = null
+            return false
+        }
+        if (rough) {
+            val since = heldSince ?: fix.time.also { heldSince = it }
+            return fix.time - since < holdMs
+        }
+        // Satellites are believed over an estimate straight away, and when they can't say how fast it's going.
+        if (lastTakenRough || fix.speedMps == null) return false
+        val before = heldSolid
+        heldSolid = fix
+        return before == null || !reachable(before, fix)
+    }
+
+    private fun reachable(a: Fix, b: Fix): Boolean {
+        val speed = maxOf(WALK_MPS, 1.5 * maxOf(a.speedMps ?: 0f, b.speedMps ?: 0f))
+        val reach = minOf(a.accuracyM, 100f) + minOf(b.accuracyM, 100f) + 30 + speed * (b.time - a.time).coerceAtLeast(0) / 1000
+        return LocationPolicy.distanceM(a.latitude, a.longitude, b.latitude, b.longitude) <= reach
+    }
+
     /**
      * [rough]: not a solid satellite reading. [stillSince]: when the motion sensor last confirmed the
      * phone was still (null if it may be moving, or there's no sensor). [atFalseSpot]: the reading lands
@@ -67,6 +109,8 @@ class DriftGuard {
         /** How long a GPS reading outweighs rough ones; shorter in an SOS, a walk or live sharing. */
         const val GPS_WINS_MS = 3 * 60_000L
         const val GPS_WINS_URGENT_MS = 30_000L
+        const val HOLD_MS = 3 * 60_000L
+        const val HOLD_SOS_MS = 60_000L
         const val OVERRULE_MS = 30 * 60_000L
 
         /** The last accepted reading may be a little older than the moment the sensor was armed. */

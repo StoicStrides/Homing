@@ -132,6 +132,21 @@ object SosAlarm {
         }
     }
 
+    /** A few firm buzzes that are felt on silent too, without a sound. */
+    fun nudge(context: Context) {
+        val app = context.applicationContext
+        if (player != null) return
+        runCatching {
+            val effect = VibrationEffect.createWaveform(longArrayOf(0, 600, 250, 600, 250, 600), -1)
+            if (Build.VERSION.SDK_INT >= 33) {
+                vibrator(app)?.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator(app)?.vibrate(effect, attributes)
+            }
+        }
+    }
+
     private fun vibrator(app: Context): Vibrator? =
         (if (Build.VERSION.SDK_INT >= 31) app.getSystemService(VibratorManager::class.java)?.defaultVibrator
         else @Suppress("DEPRECATION") app.getSystemService(Vibrator::class.java))?.takeIf { it.hasVibrator() }
