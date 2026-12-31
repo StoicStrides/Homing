@@ -57,6 +57,7 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
     var enteringPin by remember { mutableStateOf(false) }
+    var arriving by remember { mutableStateOf(false) }
     val destinationName = places.firstOrNull { it.id == state.walkDestinationId }?.name
     MapSheet(if (state.walkActive) WalkController.label(destinationName, state.walkDestinationId) else "Walk me", onClose) {
         Column(Modifier.padding(bottom = 20.dp)) {
@@ -84,7 +85,7 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                 WalkPin(
                     onAccepted = { duress ->
                         SosController.run {
-                            WalkController.end(app, arrived = false)
+                            if (arriving && !duress) WalkController.iveArrived(app) else WalkController.end(app, arrived = arriving)
                             if (duress) SosController.start(app, silent = true, duress = true)
                         }
                         enteringPin = false
@@ -107,7 +108,9 @@ fun WalkSheet(state: SafetyStateEntity, places: List<PlaceEntity>, partnerName: 
                     GradientButton("I'm OK", { scope.launch { WalkController.imOk(app) } }, Modifier.fillMaxWidth())
                 }
                 Spacer(Modifier.height(16.dp))
-                GradientButton("I'm safe: end the walk", { enteringPin = true }, Modifier.fillMaxWidth())
+                if (destination != null) GradientButton("I've arrived", { arriving = true; enteringPin = true }, Modifier.fillMaxWidth())
+                if (destination != null) QuietButton("I'm safe: end the walk", { arriving = false; enteringPin = true })
+                else GradientButton("I'm safe: end the walk", { arriving = false; enteringPin = true }, Modifier.fillMaxWidth())
                 QuietButton("Keep it running", onClose)
             }
         }

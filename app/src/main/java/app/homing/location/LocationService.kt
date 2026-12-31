@@ -228,8 +228,28 @@ class LocationService : Service() {
         override fun onTrigger(event: TriggerEvent?) {
             stillSince = null
             if (policy.onMotionDetected()) restartUpdates()
+            else {
+                handler.removeCallbacks(rearm)
+                handler.postDelayed(rearm, REARM_MS)
+            }
         }
     }
+
+    private val rearm = Runnable { if (listening) feelForMotion() }
+
+    /**
+     * Has the motion sensor say when the phone next moves. On the move, too: estimates that leap about look
+     * like moving, and only the sensor can tell that the phone is lying still.
+     */
+    private fun feelForMotion() {
+        sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let {
+            if (sensorManager.requestTriggerSensor(motionListener, it) && stillSince == null) stillSince = System.currentTimeMillis()
+        }
+    }
+
+    /** Since when the phone surely hasn't moved. Walking sets the sensor off well within [SURELY_STILL_MS]. */
+    private fun surelyStillSince(): Long? =
+        stillSince?.takeIf { policy.mode != MotionMode.MOVING || System.currentTimeMillis() - it >= SURELY_STILL_MS }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -251,6 +271,7 @@ class LocationService : Service() {
                 .collect { restartLink() }
         }
         scope.launch { SpareSpace.keep(this@LocationService) }
+        scope.launch { WalkController.clearLeftover(this@LocationService) }
         scope.launch { SosAlarm.resume(this@LocationService, SafetyStore.get(this@LocationService).partnerSosActive) }
         scope.launch {
             SafetyStore.flow(this@LocationService)
@@ -432,13 +453,7 @@ class LocationService : Service() {
             requestGps(currentInterval())
             locationManager.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
         }
-        if (policy.mode != MotionMode.MOVING) {
-            sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let {
-                if (sensorManager.requestTriggerSensor(motionListener, it) && stillSince == null) stillSince = System.currentTimeMillis()
-            }
-        } else {
-            stillSince = null
-        }
+        feelForMotion()
         _status.value = _status.value.copy(mode = policy.mode)
     }
 
@@ -499,6 +514,7 @@ class LocationService : Service() {
             locationManager.unregisterGnssStatusCallback(gnssCallback)
         }
         listening = false
+        handler.removeCallbacks(rearm)
         sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let { sensorManager.cancelTriggerSensor(motionListener, it) }
     }
 
@@ -625,7 +641,7 @@ class LocationService : Service() {
         val urgent = sosMode || walkMode || liveMode
         val leaps = driftGuard.leaps(fix, rough, if (sosMode || liveMode) DriftGuard.HOLD_SOS_MS else DriftGuard.HOLD_MS)
         val contradicted = leaps || walkMode && !sosMode && atFalseSpot || driftGuard.contradicts(fix, rough, if (urgent) DriftGuard.GPS_WINS_URGENT_MS else DriftGuard.GPS_WINS_MS)
-        if (contradicted || !urgent && driftGuard.check(fix, rough, stillSince, atFalseSpot) == DriftGuard.Verdict.IGNORE) {
+        if (contradicted || !(sosMode || liveMode) && driftGuard.check(fix, rough, surelyStillSince(), atFalseSpot) == DriftGuard.Verdict.IGNORE) {
             scope.launch { logEvent(DiagnosticsSummary.EVENT_REJECTED_DRIFT) }
             return
         }
@@ -928,6 +944,9 @@ class LocationService : Service() {
 
         /** Ordinary positions go out together, at least this far apart, so the radio isn't woken for each one. */
         const val SEND_GAP_MS = 75_000L
+
+        const val REARM_MS = 30_000L
+        const val SURELY_STILL_MS = 2 * 60_000L
         const val SOS_INTERVAL_MS = 10_000L
         const val WATCH_GPS_MS = 2_000L
 

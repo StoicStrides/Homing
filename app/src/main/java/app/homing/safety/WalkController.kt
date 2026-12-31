@@ -15,6 +15,7 @@ import app.homing.data.LocationPointEntity
 import app.homing.data.SafetyStore
 import app.homing.location.LocationPolicy
 import app.homing.location.LocationService
+import app.homing.places.Arrivals
 import app.homing.places.PlaceStore
 import app.homing.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -63,8 +64,14 @@ object WalkController {
     private const val ARRIVED_ERROR_M = 60f
     private const val ARRIVED_STAY_MS = 60_000L
 
+    /** Longer than it takes to walk past a learned spot, which is usually out on the street. */
+    private const val LEARNED_STAY_MS = 3 * 60_000L
+
     /** Since when estimates have put them at the destination. */
     @Volatile private var thereSince: Long? = null
+
+    /** Since when readings have been where this phone wrongly thinks the destination is. */
+    @Volatile private var learnedSince: Long? = null
 
     /** A destination that isn't a marked place: a spot picked on the map. */
     fun spotDestination(latitude: Double, longitude: Double) = "$SPOT$latitude,$longitude"
@@ -103,6 +110,7 @@ object WalkController {
         SafetyStore.get(context).let { if (it.walkActive && it.walkDestinationId == destinationId.orEmpty()) return@withLock }
         anchor = null
         thereSince = null
+        learnedSince = null
         SafetyStore.update(context) {
             it.copy(walkActive = true, walkStartedAt = now, walkDestinationId = destinationId.orEmpty(), walkLastMoveAt = now, walkCheckAskedAt = 0)
         }
@@ -112,12 +120,37 @@ object WalkController {
         LocationService.kickLink()
     }
 
+    /** They say they're there. The phone may show them somewhere else; it'll know next time. */
+    suspend fun iveArrived(context: Context) {
+        val state = SafetyStore.get(context)
+        if (!state.walkActive) return
+        runCatching { Arrivals.learn(context, state.walkDestinationId, System.currentTimeMillis()) }
+        end(context, arrived = true)
+    }
+
+    /**
+     * Before 0.17.1, a walk that turned into an SOS was never over for the partner's phone. Says so once, in
+     * case that's still so.
+     */
+    suspend fun clearLeftover(context: Context) {
+        val prefs = context.getSharedPreferences("walk", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("cleared", false)) return
+        val state = SafetyStore.get(context)
+        if (!state.walkActive && !state.sosActive && state.walkStartedAt != 0L) {
+            SosController.queue(context, END + "ended", SafetyStore.wholeSecond(System.currentTimeMillis()))
+            LocationService.kickLink()
+        }
+        prefs.edit().putBoolean("cleared", true).apply()
+    }
+
     /** Ends the walk: [arrived] at the destination, or ended by hand. */
     suspend fun end(context: Context, arrived: Boolean) {
-        if (!SafetyStore.get(context).walkActive) return
+        val state = SafetyStore.get(context)
+        if (!state.walkActive) return
         val now = SafetyStore.wholeSecond(System.currentTimeMillis())
         SafetyStore.update(context) { it.copy(walkActive = false, walkCheckAskedAt = 0) }
         cancelCheck(context)
+        if (arrived) runCatching { PlaceStore.arrivedAt(context, state.walkDestinationId, now) }
         SosController.queue(context, END + if (arrived) "arrived" else "ended", now)
         LocationService.kickLink()
     }
@@ -139,6 +172,11 @@ object WalkController {
             }
         } else {
             thereSince = null
+        }
+        if (state.walkActive) {
+            val near = Arrivals.circles(context, state.walkDestinationId)
+                .any { LocationPolicy.distanceM(it.latitude, it.longitude, point.latitude, point.longitude) <= it.radiusM }
+            learnedSince = if (near) learnedSince ?: now else null
         }
         val last = anchor
         val here = Reading(point.latitude, point.longitude, errorM.toDouble())
@@ -172,6 +210,7 @@ object WalkController {
             if (!it.walkActive) it else it.copy(walkLastMoveAt = minOf(it.walkLastMoveAt, now), walkCheckAskedAt = minOf(it.walkCheckAskedAt, now))
         }
         if (!state.walkActive) return
+        if (learnedSince?.let { now - it >= LEARNED_STAY_MS } == true) return end(context, arrived = true)
         when (decide(now, state.walkLastMoveAt, state.walkCheckAskedAt)) {
             Step.ASK -> {
                 SafetyStore.update(context) { it.copy(walkCheckAskedAt = now) }
@@ -266,6 +305,7 @@ object WalkController {
             }
             kind.startsWith(END) -> {
                 val state = SafetyStore.get(context)
+                if (!state.partnerWalkActive) return
                 SafetyStore.update(context) { it.copy(partnerWalkActive = false) }
                 val place = dao.place(state.partnerWalkDestinationId)?.takeIf { !it.deleted }?.name
                 if (kind.endsWith("arrived")) {
